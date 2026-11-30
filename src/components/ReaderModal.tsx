@@ -17,15 +17,15 @@ import {
   WifiOff,
   Clock,
   Loader2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { Book, ReaderTheme, ReadingProgress } from '../types';
 import {
   extractErrorMessage,
-  isMaktabadaCloudFileUrl,
+  getCachedBookFileUrl,
   resolveBookFileUrl,
   triggerBookDownload,
 } from '../services/libraryService';
-import { normalizeGitHubAssetUrl } from '../services/githubHostService';
 import { StarRating } from './StarRating';
 import { BookComments } from './BookComments';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
@@ -118,7 +118,8 @@ export function ReaderModal({
   onClose,
 }: ReaderModalProps) {
   const [theme, setTheme] = useState<ReaderTheme>(() => (darkMode ? 'dark' : 'light'));
-  const [fontSize, setFontSize] = useState<number>(17);
+  const [fontSize, setFontSize] = useState<number>(19);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
 
   useEffect(() => {
     setTheme((prev) => (darkMode ? 'dark' : prev === 'dark' ? 'light' : prev));
@@ -130,8 +131,17 @@ export function ReaderModal({
   };
   const [viewMode, setViewMode] = useState<'text' | 'file' | 'comments'>(() => {
     if (initialTab === 'comments') return 'comments';
-    if (!isOnline && book?.contentText?.trim()) return 'text';
-    return book?.fileUrl && (book.fileType === 'pdf' || !book.contentText) ? 'file' : 'text';
+    if (!isOnline && book?.contentText?.trim() && !book?.fileUrl?.startsWith('data:') && !book?.fileUrl?.startsWith('blob:')) {
+      return 'text';
+    }
+    const isPdf = Boolean(
+      book?.fileUrl &&
+        (book.fileType === 'pdf' ||
+          /\.pdf(\?|$)/i.test(book.fileUrl) ||
+          /\.pdf$/i.test(book.fileName || '') ||
+          book.fileUrl.startsWith('data:application/pdf'))
+    );
+    return book?.fileUrl && (isPdf || !book.contentText) ? 'file' : 'text';
   });
 
   const hasFile = Boolean(book?.fileUrl);
@@ -180,9 +190,7 @@ export function ReaderModal({
   onReadingTickRef.current = onReadingTick;
 
   const [resolvedFileUrl, setResolvedFileUrl] = useState<string>(() =>
-    book?.fileUrl && !isMaktabadaCloudFileUrl(book.fileUrl)
-      ? normalizeGitHubAssetUrl(book.fileUrl)
-      : ''
+    book ? getCachedBookFileUrl(book) || '' : ''
   );
   const [resolvingFile, setResolvingFile] = useState<boolean>(false);
   const [fileResolveError, setFileResolveError] = useState<string>('');
@@ -196,8 +204,9 @@ export function ReaderModal({
       return;
     }
 
-    if (!isMaktabadaCloudFileUrl(book.fileUrl)) {
-      setResolvedFileUrl(normalizeGitHubAssetUrl(book.fileUrl));
+    const syncCached = getCachedBookFileUrl(book);
+    if (syncCached) {
+      setResolvedFileUrl(syncCached);
       setResolvingFile(false);
       setFileResolveError('');
       return;
@@ -367,6 +376,23 @@ export function ReaderModal({
     };
   }, []);
 
+  const handleDetectedPdfTotalPages = useCallback(
+    (detectedTotal: number) => {
+      const safeTotal = Math.max(1, Math.min(10000, Math.round(detectedTotal || 1)));
+      setTotalPages(safeTotal);
+      setCurrentPage((prevPage) => {
+        const clampedPage = Math.max(1, Math.min(safeTotal, prevPage));
+        const nextPct =
+          safeTotal <= 1
+            ? 100
+            : Math.min(100, Math.max(0, Math.round(((clampedPage - 1) / (safeTotal - 1)) * 100)));
+        setPercentage(nextPct);
+        return clampedPage;
+      });
+    },
+    []
+  );
+
   if (!book) return null;
 
   const styles = THEME_STYLES[theme];
@@ -419,23 +445,6 @@ export function ReaderModal({
     schedulePersist({ percentage: nextPct, currentPage: clampedPage, totalPages: safeTotal });
   };
 
-  const handleDetectedPdfTotalPages = useCallback(
-    (detectedTotal: number) => {
-      const safeTotal = Math.max(1, Math.min(10000, Math.round(detectedTotal || 1)));
-      setTotalPages(safeTotal);
-      setCurrentPage((prevPage) => {
-        const clampedPage = Math.max(1, Math.min(safeTotal, prevPage));
-        const nextPct =
-          safeTotal <= 1
-            ? 100
-            : Math.min(100, Math.max(0, Math.round(((clampedPage - 1) / (safeTotal - 1)) * 100)));
-        setPercentage(nextPct);
-        return clampedPage;
-      });
-    },
-    []
-  );
-
   const handleResetProgress = () => {
     userInteractedRef.current = true;
     setCurrentPage(1);
@@ -459,6 +468,14 @@ export function ReaderModal({
       : `${normalizedFileUrl}#toolbar=0&navpanes=0&page=${currentPage}`
     : '';
 
+  const isPdfFile = Boolean(
+    normalizedFileUrl &&
+      (book.fileType === 'pdf' ||
+        /\.pdf(\?|$)/i.test(normalizedFileUrl) ||
+        /\.pdf$/i.test(book.fileName || '') ||
+        normalizedFileUrl.startsWith('data:application/pdf'))
+  );
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/60 flex flex-col"
@@ -467,192 +484,279 @@ export function ReaderModal({
       aria-labelledby="reader-book-title"
     >
       <div className={`flex-1 flex flex-col overflow-hidden ${styles.wrapper}`}>
-        {/* Reader Toolbar */}
+        {/* Compact Single-Row Reader Header */}
         <header
-          className={`flex flex-wrap items-center justify-between gap-4 px-4 sm:px-8 py-3.5 border-b ${styles.bar}`}
+          className={`flex items-center justify-between gap-2 px-2.5 sm:px-5 py-1.5 sm:py-2 border-b shrink-0 ${styles.bar}`}
         >
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
             <button
               type="button"
               onClick={handleClose}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${styles.button}`}
+              aria-label="Xir Akhriska"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${styles.button}`}
             >
               <X className="w-4 h-4" />
-              Xir Akhriska
+              <span className="hidden sm:inline">Xir Akhriska</span>
+              <span className="sm:hidden">Xir</span>
             </button>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h2
                 id="reader-book-title"
                 className="font-serif text-sm sm:text-base font-semibold truncate"
               >
                 {book.title}
               </h2>
-              <p className={`text-xs truncate ${styles.muted}`}>
-                {book.author} · {book.category}
+              <p className={`text-[11px] sm:text-xs truncate font-mono tabular-nums ${styles.muted}`}>
+                <span className="hidden sm:inline">{book.author} · </span>
+                Bogga {currentPage}/{totalPages} · {percentage}%
+                <span className="hidden md:inline"> · {sessionMinutes}m</span>
                 {!isOnline && ' · Offline'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-            {/* Reading Progress Pillless Indicator */}
-            <div className={`flex items-center gap-2 text-xs font-mono tabular-nums ${styles.muted}`}>
-              <span>
-                Bogga {currentPage}/{totalPages} · {percentage}%
-              </span>
-              <span aria-hidden="true">·</span>
-              <span
-                className="inline-flex items-center gap-1"
-                title="Waqtiga aad buuggan akhrinaysay kalfadhigan"
-                aria-label={`Waqtiga akhriska: ${sessionMinutes} daqiiqo`}
-              >
-                <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{sessionMinutes} daqiiqo</span>
-              </span>
-              {percentage > 0 && (
-                <button
-                  type="button"
-                  onClick={handleResetProgress}
-                  title="Dib u bilow bogga 1aad"
-                  aria-label="Dib u bilow akhriska"
-                  className="p-1 rounded hover:opacity-75 transition-opacity"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-
-            {/* Switch between Reading View & Book Details / Comments */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Switch between Reading View & Comments */}
             <div className={`flex items-center p-0.5 rounded-lg border ${styles.border}`}>
               {hasText && (
                 <button
                   type="button"
                   onClick={() => setViewMode('text')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                     effectiveView === 'text' ? 'bg-[#14532D] text-white' : styles.muted
                   }`}
                 >
                   <BookOpen className="w-3.5 h-3.5" />
-                  Qoraal
+                  <span className={hasFile ? 'hidden sm:inline' : ''}>Qoraal</span>
                 </button>
               )}
               {hasFile && (
                 <button
                   type="button"
                   onClick={() => setViewMode('file')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                     effectiveView === 'file' ? 'bg-[#14532D] text-white' : styles.muted
                   }`}
                 >
                   <FileText className="w-3.5 h-3.5" />
-                  Faylka ({book.fileType.toUpperCase()})
+                  <span>{book.fileType.toUpperCase()}</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setViewMode('comments')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                aria-label="Faallooyinka"
+                className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                   effectiveView === 'comments' ? 'bg-[#14532D] text-white' : styles.muted
                 }`}
               >
                 <MessageSquare className="w-3.5 h-3.5" />
-                Faallooyinka
+                <span className="hidden sm:inline">Faallooyinka</span>
               </button>
             </div>
 
-            {/* Theme Switcher */}
-            <div className={`flex items-center p-0.5 rounded-lg border ${styles.border}`}>
-              {(['light', 'sepia', 'dark'] as ReaderTheme[]).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => handleSelectTheme(mode)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    theme === mode ? 'bg-[#14532D] text-white' : styles.muted
-                  }`}
-                >
-                  {mode === 'light' ? 'Cad' : mode === 'sepia' ? 'Sepia' : 'Madow'}
-                </button>
-              ))}
-            </div>
-
-            {/* Font Size Stepper */}
-            {effectiveView === 'text' && (
-              <div className={`flex items-center gap-1 px-1.5 py-0.5 rounded-lg border ${styles.border}`}>
-                <button
-                  type="button"
-                  aria-label="Yaree farta"
-                  onClick={() => setFontSize((s) => Math.max(14, s - 1))}
-                  className="p-1 hover:opacity-75"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <span className="text-xs font-mono tabular-nums px-1.5">{fontSize}px</span>
-                <button
-                  type="button"
-                  aria-label="Weynee farta"
-                  onClick={() => setFontSize((s) => Math.min(24, s + 1))}
-                  className="p-1 hover:opacity-75"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            {/* Offline Save & Download or Read-Only Notice */}
-            {book.allowDownload ? (
-              <div className="flex items-center gap-2 shrink-0">
-                {onToggleOffline && (
+            {/* Desktop inline controls */}
+            <div className="hidden lg:flex items-center gap-2 shrink-0">
+              <div className={`flex items-center p-0.5 rounded-lg border ${styles.border}`}>
+                {(['light', 'sepia', 'dark'] as ReaderTheme[]).map((mode) => (
                   <button
+                    key={mode}
                     type="button"
-                    disabled={offlineBusy}
-                    onClick={() => onToggleOffline(book)}
-                    aria-pressed={isOfflineSaved}
-                    title={
-                      isOfflineSaved
-                        ? 'Ka saar kaydka Offline (localStorage)'
-                        : 'U kaydi akhris Offline (localStorage)'
-                    }
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
-                      isOfflineSaved
-                        ? 'border-[#14532D] bg-[#14532D]/15 text-[#14532D] dark:text-[#4ADE80]'
-                        : `${styles.border} ${styles.button}`
+                    onClick={() => handleSelectTheme(mode)}
+                    className={`px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      theme === mode ? 'bg-[#14532D] text-white' : styles.muted
                     }`}
                   >
-                    {isOfflineSaved ? (
-                      <Check className="w-3.5 h-3.5" />
-                    ) : (
-                      <HardDriveDownload className="w-3.5 h-3.5" />
-                    )}
-                    {offlineBusy
-                      ? 'Kaydinaya...'
-                      : isOfflineSaved
-                      ? 'Waa Offline'
-                      : 'Kaydi Offline'}
+                    {mode === 'light' ? 'Cad' : mode === 'sepia' ? 'Sepia' : 'Madow'}
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void triggerBookDownload(book, isAdmin)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#14532D] text-white hover:bg-[#0F3F22] transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Soo Deji
-                </button>
+                ))}
               </div>
-            ) : (
-              <span
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${styles.muted}`}
-              >
-                <Lock className="w-3.5 h-3.5" />
-                Akhris Kaliya
-              </span>
-            )}
+
+              {effectiveView === 'text' && (
+                <div className={`flex items-center gap-1 px-1.5 py-0.5 rounded-lg border ${styles.border}`}>
+                  <button
+                    type="button"
+                    aria-label="Yaree farta"
+                    onClick={() => setFontSize((s) => Math.max(15, s - 1))}
+                    className="p-1 hover:opacity-75"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-xs font-mono tabular-nums px-1">{fontSize}px</span>
+                  <button
+                    type="button"
+                    aria-label="Weynee farta"
+                    onClick={() => setFontSize((s) => Math.min(28, s + 1))}
+                    className="p-1 hover:opacity-75"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {book.allowDownload ? (
+                <>
+                  {onToggleOffline && (
+                    <button
+                      type="button"
+                      disabled={offlineBusy}
+                      onClick={() => onToggleOffline(book)}
+                      aria-pressed={isOfflineSaved}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                        isOfflineSaved
+                          ? 'border-[#14532D] bg-[#14532D]/15 text-[#14532D] dark:text-[#4ADE80]'
+                          : `${styles.border} ${styles.button}`
+                      }`}
+                    >
+                      {isOfflineSaved ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <HardDriveDownload className="w-3.5 h-3.5" />
+                      )}
+                      {offlineBusy ? 'Kaydinaya...' : isOfflineSaved ? 'Offline' : 'Kaydi Offline'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void triggerBookDownload(book, isAdmin)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#14532D] text-white hover:bg-[#0F3F22] transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Soo Deji
+                  </button>
+                </>
+              ) : (
+                <span className={`inline-flex items-center gap-1 px-2 py-1 text-xs ${styles.muted}`}>
+                  <Lock className="w-3.5 h-3.5" />
+                  Akhris Kaliya
+                </span>
+              )}
+            </div>
+
+            {/* Settings / Info Drawer Toggle (compact on mobile, also offers Rating & External Link) */}
+            <button
+              type="button"
+              onClick={() => setSettingsOpen((prev) => !prev)}
+              aria-expanded={settingsOpen}
+              aria-label="Dejinta iyo Xogta Buugga"
+              title="Dejinta & Qiimaynta"
+              className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                settingsOpen ? 'bg-[#14532D] text-white border-[#14532D]' : `${styles.border} ${styles.button}`
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden md:inline lg:hidden">Dejinta</span>
+            </button>
           </div>
         </header>
 
+        {/* Collapsible Settings & Book Info Panel (keeps PDF high up on screen by default) */}
+        {settingsOpen && (
+          <div className={`px-3 sm:px-6 py-2.5 border-b text-xs flex flex-wrap items-center justify-between gap-3 shrink-0 ${styles.bar}`}>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Theme Switcher */}
+              <div className={`flex items-center p-0.5 rounded-lg border ${styles.border}`}>
+                {(['light', 'sepia', 'dark'] as ReaderTheme[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => handleSelectTheme(mode)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      theme === mode ? 'bg-[#14532D] text-white' : styles.muted
+                    }`}
+                  >
+                    {mode === 'light' ? 'Cad' : mode === 'sepia' ? 'Sepia' : 'Madow'}
+                  </button>
+                ))}
+              </div>
+
+              {effectiveView === 'text' && (
+                <div className={`flex items-center gap-1 px-1.5 py-0.5 rounded-lg border ${styles.border}`}>
+                  <button
+                    type="button"
+                    aria-label="Yaree farta"
+                    onClick={() => setFontSize((s) => Math.max(15, s - 1))}
+                    className="p-1 hover:opacity-75"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-xs font-mono tabular-nums px-1.5">{fontSize}px</span>
+                  <button
+                    type="button"
+                    aria-label="Weynee farta"
+                    onClick={() => setFontSize((s) => Math.min(28, s + 1))}
+                    className="p-1 hover:opacity-75"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <StarRating
+                ratingSum={book.ratingSum}
+                ratingCount={book.ratingCount}
+                userRating={userRating}
+                disabled={ratingBusy}
+                darkSurface={theme === 'dark'}
+                variant="detail"
+                onRate={onRate ? (rating) => onRate(book.id, rating) : undefined}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`inline-flex items-center gap-1 font-mono tabular-nums ${styles.muted}`}>
+                <Clock className="w-3.5 h-3.5" />
+                {sessionMinutes} daqiiqo
+              </span>
+              {percentage > 0 && (
+                <button
+                  type="button"
+                  onClick={handleResetProgress}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border ${styles.border} ${styles.button}`}
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Dib u bilow
+                </button>
+              )}
+              {book.allowDownload && (
+                <>
+                  {onToggleOffline && (
+                    <button
+                      type="button"
+                      disabled={offlineBusy}
+                      onClick={() => onToggleOffline(book)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border ${styles.border} ${styles.button}`}
+                    >
+                      {isOfflineSaved ? <Check className="w-3.5 h-3.5" /> : <HardDriveDownload className="w-3.5 h-3.5" />}
+                      {offlineBusy ? 'Kaydinaya...' : isOfflineSaved ? 'Waa Offline' : 'Kaydi Offline'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void triggerBookDownload(book, isAdmin)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#14532D] text-white"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Soo Deji
+                  </button>
+                  {normalizedFileUrl && (
+                    <a
+                      href={normalizedFileUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 underline hover:opacity-80"
+                    >
+                      Ku fur daaqad cusub <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Continuous Reading Progress Bar */}
-        <div className={`h-0.5 w-full ${theme === 'dark' ? 'bg-[#2E2C29]' : 'bg-[#E5E0D5]'}`}>
+        <div className={`h-0.5 w-full shrink-0 ${theme === 'dark' ? 'bg-[#2E2C29]' : 'bg-[#E5E0D5]'}`}>
           <div
             className="h-full bg-[#14532D] transition-all duration-150"
             style={{ width: `${Math.min(100, Math.max(0, percentage))}%` }}
@@ -663,82 +767,62 @@ export function ReaderModal({
         <main
           ref={scrollContainerRef}
           onScroll={effectiveView === 'text' ? handleTextScroll : undefined}
-          className="flex-1 overflow-y-auto"
+          className={`flex-1 min-h-0 flex flex-col ${effectiveView === 'file' ? 'overflow-hidden' : 'overflow-y-auto'}`}
           onContextMenu={!book.allowDownload ? (e) => e.preventDefault() : undefined}
         >
           {effectiveView === 'file' && hasFile ? (
-            <div className="h-full flex flex-col">
-              <div
-                className={`px-6 py-2.5 border-b text-xs flex flex-wrap items-center justify-between gap-4 ${styles.border} ${styles.muted}`}
-              >
-                <div className="flex items-center gap-3 flex-wrap">
-                  <span>Faylka: {book.fileName || book.title}</span>
-                  <div className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border ${styles.border}`}>
-                    <button
-                      type="button"
-                      onClick={() => handleStepFilePage(currentPage - 1)}
-                      disabled={currentPage <= 1}
-                      aria-label="Bogga hore"
-                      className="p-0.5 disabled:opacity-40"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="font-mono tabular-nums">
-                      Bogga{' '}
-                      <input
-                        type="number"
-                        min={1}
-                        max={totalPages}
-                        value={currentPage}
-                        onChange={(e) => handleStepFilePage(Number(e.target.value))}
-                        aria-label="Bogga hadda"
-                        className="w-11 text-center bg-transparent border-b border-current focus:outline-none"
-                      />{' '}
-                      /{' '}
-                      <input
-                        type="number"
-                        min={1}
-                        max={10000}
-                        value={totalPages}
-                        onChange={(e) => handleTotalPagesChange(Number(e.target.value))}
-                        aria-label="Wadarta boggaga"
-                        className="w-11 text-center bg-transparent border-b border-current focus:outline-none"
-                      />
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleStepFilePage(currentPage + 1)}
-                      disabled={currentPage >= totalPages}
-                      aria-label="Bogga xiga"
-                      className="p-0.5 disabled:opacity-40"
-                    >
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
+            <div className="flex-1 min-h-0 flex flex-col">
+              {!isPdfFile && (
+                <div
+                  className={`px-3 sm:px-5 py-1.5 border-b text-xs flex flex-wrap items-center justify-between gap-2 sm:gap-4 shrink-0 ${styles.border} ${styles.muted}`}
+                >
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <span className="hidden sm:inline">Faylka: {book.fileName || book.title}</span>
+                    <div className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border ${styles.border}`}>
+                      <button
+                        type="button"
+                        onClick={() => handleStepFilePage(currentPage - 1)}
+                        disabled={currentPage <= 1}
+                        aria-label="Bogga hore"
+                        className="p-0.5 disabled:opacity-40"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="font-mono tabular-nums">
+                        Bogga{' '}
+                        <input
+                          type="number"
+                          min={1}
+                          max={totalPages}
+                          value={currentPage}
+                          onChange={(e) => handleStepFilePage(Number(e.target.value))}
+                          aria-label="Bogga hadda"
+                          className="w-11 text-center bg-transparent border-b border-current focus:outline-none"
+                        />{' '}
+                        /{' '}
+                        <input
+                          type="number"
+                          min={1}
+                          max={10000}
+                          value={totalPages}
+                          onChange={(e) => handleTotalPagesChange(Number(e.target.value))}
+                          aria-label="Wadarta boggaga"
+                          className="w-11 text-center bg-transparent border-b border-current focus:outline-none"
+                        />
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleStepFilePage(currentPage + 1)}
+                        disabled={currentPage >= totalPages}
+                        aria-label="Bogga xiga"
+                        className="p-0.5 disabled:opacity-40"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
-
-                <div className="flex items-center gap-4 flex-wrap">
-                  <StarRating
-                    ratingSum={book.ratingSum}
-                    ratingCount={book.ratingCount}
-                    userRating={userRating}
-                    disabled={ratingBusy}
-                    darkSurface={theme === 'dark'}
-                    variant="detail"
-                    onRate={onRate ? (rating) => onRate(book.id, rating) : undefined}
-                  />
-                  {book.allowDownload && normalizedFileUrl && (
-                    <a
-                      href={normalizedFileUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 underline hover:opacity-80"
-                    >
-                      Ku fur daaqad cusub <ExternalLink className="w-3 h-3" />
-                    </a>
-                  )}
-                </div>
-              </div>
+              )}
               {!isOnline && !normalizedFileUrl.startsWith('data:') && !normalizedFileUrl.startsWith('blob:') ? (
                 <div className="flex-1 flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto">
                   <WifiOff className={`w-8 h-8 mb-3 ${styles.muted}`} />
@@ -880,7 +964,7 @@ export function ReaderModal({
               />
             </div>
           ) : (
-            <article className="max-w-2xl mx-auto px-6 sm:px-10 py-12 sm:py-16">
+            <article className="max-w-4xl mx-auto px-4 sm:px-8 py-6 sm:py-10">
               {resumedBanner && (
                 <div
                   className={`mb-6 pb-3 border-b text-xs font-mono tabular-nums flex items-center justify-between gap-4 ${styles.border} ${styles.muted}`}

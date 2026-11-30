@@ -28,6 +28,7 @@ interface BookCardProps {
   progress?: ReadingProgress;
   sessionMinutes?: number;
   onRead: (book: Book) => void;
+  onPrefetch?: (book: Book) => void;
   onOpenComments?: (book: Book) => void;
   onToggleFavorite: (bookId: string) => void;
   onToggleOffline?: (book: Book) => void;
@@ -49,6 +50,7 @@ export function BookCard({
   progress,
   sessionMinutes = 0,
   onRead,
+  onPrefetch,
   onOpenComments,
   onToggleFavorite,
   onToggleOffline,
@@ -69,7 +71,11 @@ export function BookCard({
     : `Sii Wad (${pct}%)`;
 
   return (
-    <article className="group bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] rounded-xl overflow-hidden flex flex-col transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-sm">
+    <article
+      onPointerEnter={() => onPrefetch?.(book)}
+      onTouchStart={() => onPrefetch?.(book)}
+      className="group bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] rounded-xl overflow-hidden flex flex-col transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-sm"
+    >
       <button
         type="button"
         onClick={() => onRead(book)}
@@ -248,7 +254,7 @@ export function BookCard({
                 <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} />
               </button>
 
-              {isAdmin && !book.isStarter && onToggleDownloadable && (
+              {isAdmin && onToggleDownloadable && (
                 <button
                   type="button"
                   onClick={() => onToggleDownloadable(book)}
@@ -263,7 +269,7 @@ export function BookCard({
                 </button>
               )}
 
-              {isAdmin && !book.isStarter && onDelete && (
+              {isAdmin && onDelete && (
                 <button
                   type="button"
                   onClick={() => onDelete(book.id)}

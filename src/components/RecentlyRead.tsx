@@ -28,7 +28,7 @@ export function RecentlyRead({
   return (
     <section
       aria-label="Buugagga ugu dambeeyay ee la akhriyay"
-      className="max-w-7xl mx-auto px-4 sm:px-6 pb-10"
+      className="max-w-7xl mx-auto px-4 sm:px-6 pt-3 pb-5"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-3 pb-4 mb-6 border-b border-[#E5E0D5] dark:border-[#2E2C29]">
         <div>

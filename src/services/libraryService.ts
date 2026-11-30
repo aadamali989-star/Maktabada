@@ -1,4 +1,5 @@
 import {
+  browserPopupRedirectResolver,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
@@ -56,7 +57,6 @@ import {
   type UserProfile,
   type UserRole,
 } from '../types';
-import { STARTER_BOOKS } from '../data/starterBooks';
 import {
   fetchGitHubHostStatus,
   getSavedGitHubHostRepo,
@@ -297,6 +297,16 @@ export function clearCachedBookBlobUrl(bookId: string): void {
   }
 }
 
+export function getCachedBookFileUrl(book: Book): string | null {
+  const rawUrl = (book.fileUrl || '').trim();
+  if (!rawUrl) return '';
+  if (!isMaktabadaCloudFileUrl(rawUrl)) {
+    return normalizeGitHubAssetUrl(rawUrl);
+  }
+  const cacheKey = `${book.id}:${rawUrl}`;
+  return resolvedBlobUrlCache.get(cacheKey) ?? null;
+}
+
 export async function resolveBookFileUrl(book: Book, isAdmin = false): Promise<string> {
   const rawUrl = (book.fileUrl || '').trim();
   if (!rawUrl) return '';
@@ -510,7 +520,7 @@ const inFlightProfileEnsures = new Map<string, Promise<UserProfile>>();
 const pendingSignupNames = new Map<string, string>();
 
 export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
+  const result = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
   await ensureUserProfile(result.user);
   return result.user;
 }
@@ -1315,81 +1325,31 @@ export function subscribeBooks(
   );
 }
 
-export async function seedStarterBooksIfEmpty(adminUid: string): Promise<number> {
-  const booksPath = 'books';
-  let existing;
-  try {
-    existing = await getDocs(collection(db, booksPath));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, booksPath);
-  }
-
-  if (!existing.empty) return 0;
-
-  let seeded = 0;
-  for (const starter of STARTER_BOOKS) {
-    try {
-      await setDoc(doc(db, booksPath, starter.id), {
-        title: sanitizeString(starter.title, BLUEPRINT_LIMITS.book.titleMax),
-        author: sanitizeString(starter.author, BLUEPRINT_LIMITS.book.authorMax),
-        category: sanitizeString(starter.category, BLUEPRINT_LIMITS.book.categoryMax),
-        description: sanitizeString(starter.description, BLUEPRINT_LIMITS.book.descriptionMax),
-        coverUrl: sanitizeString(starter.coverUrl, BLUEPRINT_LIMITS.book.urlMax),
-        fileUrl: sanitizeString(starter.fileUrl, BLUEPRINT_LIMITS.book.urlMax),
-        fileName: sanitizeString(starter.fileName, BLUEPRINT_LIMITS.book.fileNameMax),
-        fileType: starter.fileType,
-        allowDownload: starter.allowDownload,
-        published: true,
-        contentText: sanitizeString(starter.contentText, BLUEPRINT_LIMITS.book.contentTextMax),
-        createdBy: adminUid,
-        ratingSum: 0,
-        ratingCount: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      seeded += 1;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `${booksPath}/${starter.id}`);
-    }
-  }
-  return seeded;
-}
-
-const LEGACY_STARTER_COVER_PATHS = new Set([
-  '/src/assets/images/cover_taariikhda_soomaaliya_1795275336344.jpg',
-  '/src/assets/images/cover_sayniska_xiddigiska_1795275336746.jpg',
-  '/src/assets/images/art_xiddigiska_dhaqanka_1795420923302.jpg',
-  '/src/assets/images/cover_suugaanta_soomaaliyeed_1795275336487.jpg',
-  '/src/assets/images/cover_tignoolajiyada_casriga_1795275335465.jpg',
+export const STARTER_BOOK_IDS = new Set([
+  'starter_taariikhda_geeska',
+  'starter_xiddigiska_dhaqanka',
+  'starter_suugaanta_iyo_maansada',
+  'starter_barashada_barnaamijyada',
 ]);
 
-export async function upgradeStarterBookCovers(books: Book[]): Promise<void> {
-  const starterMap = new Map(STARTER_BOOKS.map((b) => [b.id, b.coverUrl]));
-  const targets = books.filter((b) => {
-    const nextCover = starterMap.get(b.id);
-    return Boolean(
-      nextCover &&
-        b.coverUrl !== nextCover &&
-        (!b.coverUrl || LEGACY_STARTER_COVER_PATHS.has(b.coverUrl))
-    );
-  });
+export function isStarterBook(book: Pick<Book, 'id' | 'isStarter'>): boolean {
+  return Boolean(book.isStarter || STARTER_BOOK_IDS.has(book.id));
+}
 
-  if (targets.length === 0) return;
+export async function deleteStarterBooksFromFirestore(books: Book[]): Promise<number> {
+  const targets = books.filter((b) => isStarterBook(b));
+  if (targets.length === 0) return 0;
 
-  await Promise.all(
-    targets.map(async (book) => {
-      const nextCover = starterMap.get(book.id);
-      if (!nextCover) return;
-      try {
-        await updateDoc(doc(db, 'books', book.id), {
-          coverUrl: sanitizeString(nextCover, BLUEPRINT_LIMITS.book.urlMax),
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // Best-effort sync; BookCover also maps legacy URLs locally
-      }
-    })
-  );
+  let deleted = 0;
+  for (const starter of targets) {
+    try {
+      await deleteBookRecord(starter.id);
+      deleted += 1;
+    } catch {
+      // Ignore already-deleted or transient failure; next admin session retries if needed
+    }
+  }
+  return deleted;
 }
 
 export async function toggleFavoriteBook(
@@ -2418,7 +2378,7 @@ export async function fetchAllCommentsForAdmin(
   books: Book[]
 ): Promise<AdminCommentItem[]> {
   const firestoreBooks = books.filter(
-    (b) => !b.isStarter && BLUEPRINT_LIMITS.idPattern.test(b.id)
+    (b) => !isStarterBook(b) && BLUEPRINT_LIMITS.idPattern.test(b.id)
   );
   if (firestoreBooks.length === 0) return [];
 

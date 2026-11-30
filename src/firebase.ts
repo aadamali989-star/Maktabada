@@ -1,11 +1,13 @@
 import { initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  browserPopupRedirectResolver,
   browserSessionPersistence,
   getAuth,
   GoogleAuthProvider,
   indexedDBLocalPersistence,
   initializeAuth,
+  setPersistence,
   type Auth,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
@@ -30,9 +32,14 @@ function createPersistentAuth(): Auth {
         browserLocalPersistence,
         browserSessionPersistence,
       ],
+      popupRedirectResolver: browserPopupRedirectResolver,
     });
   } catch {
-    return getAuth(app);
+    const existing = getAuth(app);
+    void setPersistence(existing, indexedDBLocalPersistence).catch(() =>
+      setPersistence(existing, browserLocalPersistence).catch(() => undefined)
+    );
+    return existing;
   }
 }
 

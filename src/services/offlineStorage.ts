@@ -4,7 +4,7 @@ import {
   type OfflineBookRecord,
   type ReadingProgress,
 } from '../types';
-import { isMaktabadaCloudFileUrl, resolveBookFileUrl } from './libraryService';
+import { isMaktabadaCloudFileUrl, isStarterBook, resolveBookFileUrl } from './libraryService';
 
 const OFFLINE_BOOKS_STORAGE_KEY = 'maktabada_offline_books_v1';
 const OFFLINE_PROGRESS_STORAGE_PREFIX = 'maktabada_offline_progress_';
@@ -54,7 +54,7 @@ export function readOfflineBooksMap(): Record<string, OfflineBookRecord> {
       if (!rec.book || typeof rec.book !== 'object' || typeof rec.book.id !== 'string') {
         continue;
       }
-      if (!rec.book.allowDownload) continue;
+      if (!rec.book.allowDownload || isStarterBook(rec.book)) continue;
       result[bookId] = {
         book: rec.book,
         savedAt: typeof rec.savedAt === 'number' ? rec.savedAt : Date.now(),

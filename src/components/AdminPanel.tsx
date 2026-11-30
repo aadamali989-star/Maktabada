@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
-  Database,
   Download,
   Eye,
   EyeOff,
@@ -20,7 +19,6 @@ import {
   deleteBookRecord,
   extractErrorMessage,
   fetchAllCommentsForAdmin,
-  seedStarterBooksIfEmpty,
   subscribeUsersAndPresence,
   toggleBookDownloadable,
   toggleBookPublished,
@@ -87,7 +85,6 @@ export function AdminPanel({
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [confirmDeleteBookId, setConfirmDeleteBookId] = useState<string | null>(null);
   const [busyBookId, setBusyBookId] = useState<string | null>(null);
-  const [seeding, setSeeding] = useState(false);
 
   // Comments moderation state
   const [comments, setComments] = useState<AdminCommentItem[]>([]);
@@ -184,27 +181,7 @@ export function AdminPanel({
     });
   }, [comments, commentSearch, commentFilter]);
 
-  const handleSeedStarterBooks = async () => {
-    setSeeding(true);
-    try {
-      const count = await seedStarterBooksIfEmpty(adminUid);
-      if (count > 0) {
-        onNotify(`${count} buug oo tijaabo ah ayaa lagu kaydiyay Firestore.`);
-      } else {
-        onNotify('Buugag Firestore hore ayay uga jiraan.');
-      }
-    } catch (err) {
-      onNotify(`Kaydinta buugagga tijaabada way fashilantay: ${extractErrorMessage(err)}`);
-    } finally {
-      setSeeding(false);
-    }
-  };
-
   const handleTogglePublished = async (book: Book) => {
-    if (book.isStarter) {
-      onNotify('Fadlan ku kaydi buugagga Firestore si aad u maamusho daabacaaddooda.');
-      return;
-    }
     setBusyBookId(book.id);
     try {
       await toggleBookPublished(book.id, !book.published);
@@ -221,10 +198,6 @@ export function AdminPanel({
   };
 
   const handleToggleDownload = async (book: Book) => {
-    if (book.isStarter) {
-      onNotify('Fadlan ku kaydi buugagga Firestore si aad u beddesho oggolaanshaha download-ka.');
-      return;
-    }
     setBusyBookId(book.id);
     try {
       await toggleBookDownloadable(book.id, !book.allowDownload);
@@ -241,7 +214,6 @@ export function AdminPanel({
   };
 
   const handleDeleteBook = async (book: Book) => {
-    if (book.isStarter) return;
     setBusyBookId(book.id);
     try {
       await deleteBookRecord(book.id);
@@ -301,17 +273,6 @@ export function AdminPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {firestoreBooksCount === 0 && (
-            <button
-              type="button"
-              disabled={seeding}
-              onClick={handleSeedStarterBooks}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border border-[#D6CEBE] dark:border-[#383531] bg-white dark:bg-[#1C1B19] text-[#1C1917] dark:text-[#F5F2EB] rounded-lg hover:bg-[#EFECE5] dark:hover:bg-[#292724] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <Database className="w-3.5 h-3.5" />
-              <span>{seeding ? 'Kaydinaya...' : 'Ku Kaydi Starter Books Firestore'}</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={() => setActiveTab('upload')}
@@ -511,7 +472,6 @@ export function AdminPanel({
                                 </button>
                                 <p className="text-xs text-[#78716C] dark:text-[#A8A29E] truncate max-w-[240px]">
                                   {book.author}
-                                  {book.isStarter ? ' · Starter' : ''}
                                 </p>
                               </div>
                             </div>
@@ -537,7 +497,7 @@ export function AdminPanel({
                           <td className="py-3 px-4 whitespace-nowrap">
                             <button
                               type="button"
-                              disabled={isBusy || Boolean(book.isStarter)}
+                              disabled={isBusy}
                               onClick={() => handleTogglePublished(book)}
                               title={book.published ? 'Qari buugga' : 'Daabac buugga'}
                               className={`inline-flex items-center gap-1 text-xs font-medium transition-colors disabled:opacity-50 ${
@@ -563,7 +523,7 @@ export function AdminPanel({
                           <td className="py-3 px-4 whitespace-nowrap">
                             <button
                               type="button"
-                              disabled={isBusy || Boolean(book.isStarter)}
+                              disabled={isBusy}
                               onClick={() => handleToggleDownload(book)}
                               className="inline-flex items-center gap-1 text-xs font-medium text-[#57534E] dark:text-[#D6D3CD] hover:text-[#1C1917] dark:hover:text-[#F5F2EB] disabled:opacity-50"
                             >
@@ -604,29 +564,22 @@ export function AdminPanel({
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  disabled={Boolean(book.isStarter)}
                                   onClick={() => setEditingBook(book)}
-                                  title={
-                                    book.isStarter
-                                      ? 'Kaydi starter books Firestore ka hor wax ka beddelka'
-                                      : 'Wax ka beddel buugga'
-                                  }
+                                  title="Wax ka beddel buugga"
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#D6CEBE] dark:border-[#383531] text-[#1C1917] dark:text-[#F5F2EB] rounded-lg hover:bg-[#EFECE5] dark:hover:bg-[#292724] disabled:opacity-40 transition-colors"
                                 >
                                   <Pencil className="w-3 h-3" />
                                   <span>Beddel</span>
                                 </button>
-                                {!book.isStarter && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteBookId(book.id)}
-                                    aria-label={`Tirtir ${book.title}`}
-                                    title="Tirtir buugga"
-                                    className="p-1.5 rounded-lg text-[#78716C] dark:text-[#A8A29E] hover:text-[#991B1B] dark:hover:text-[#FCA5A5] hover:bg-[#FEF2F2] dark:hover:bg-[#451A1A]/30 transition-colors"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteBookId(book.id)}
+                                  aria-label={`Tirtir ${book.title}`}
+                                  title="Tirtir buugga"
+                                  className="p-1.5 rounded-lg text-[#78716C] dark:text-[#A8A29E] hover:text-[#991B1B] dark:hover:text-[#FCA5A5] hover:bg-[#FEF2F2] dark:hover:bg-[#451A1A]/30 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
                               </div>
                             )}
                           </td>

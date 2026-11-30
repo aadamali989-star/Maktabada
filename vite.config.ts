@@ -5,12 +5,13 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
   return {
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
+        disable: command === 'serve',
         registerType: 'autoUpdate',
         manifest: {
           id: '/',
