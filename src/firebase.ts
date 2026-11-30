@@ -10,7 +10,16 @@ import {
   setPersistence,
   type Auth,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import { getDatabase, type Database } from 'firebase/database';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -45,7 +54,36 @@ function createPersistentAuth(): Auth {
 
 export const auth = createPersistentAuth();
 export const googleProvider = new GoogleAuthProvider();
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createFirestoreDb(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+          localCache: memoryLocalCache(),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
+  }
+}
+
+export const db = createFirestoreDb();
 export const storage = getStorage(app);
 storage.maxUploadRetryTime = 10000;
 storage.maxOperationRetryTime = 10000;
@@ -110,18 +148,41 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+function isTransientOfflineError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const msg = error.message.toLowerCase();
+  const code = (error as { code?: unknown }).code;
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('network')
+  );
+}
+
 export async function testConnection(): Promise<boolean> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration: client is offline.');
-      return false;
-    }
-    // Reaching the server (even on permission-denied for test/connection) confirms connectivity
-    return true;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
   }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+      return true;
+    } catch (error) {
+      if (isTransientOfflineError(error)) {
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          continue;
+        }
+        console.warn('Firestore connection check: operating in offline/cached mode.');
+        return false;
+      }
+      // Reaching the server (even on permission-denied for test/connection) confirms connectivity
+      return true;
+    }
+  }
+  return false;
 }
 
 void testConnection();
