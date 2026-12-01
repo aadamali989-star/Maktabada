@@ -15,7 +15,7 @@ export interface GitHubRepoScanResult {
   books: GitHubHostedFile[];
 }
 
-export const DEFAULT_GITHUB_HOST_REPO = 'aadamali989-star/Maktabadda';
+export const DEFAULT_GITHUB_HOST_REPO = 'aadamali989-star/Maktabada';
 
 const GITHUB_REPO_STORAGE_KEY = 'maktabada_github_host_repo';
 const COVER_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'svg']);

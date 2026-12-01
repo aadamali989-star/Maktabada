@@ -20,7 +20,7 @@ interface R2Credentials {
   publicUrl: string;
 }
 
-const DEFAULT_GITHUB_REPO = 'aadamali989-star/Maktabadda';
+const DEFAULT_GITHUB_REPO = 'aadamali989-star/Maktabada';
 const BOOTSTRAPPED_ADMIN_EMAIL = 'aadamali989@gmail.com';
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
 const MAX_BOOK_BYTES = 25 * 1024 * 1024;
@@ -404,7 +404,7 @@ function parseRepoSlug(raw: string): { owner: string; repo: string } {
   const cleaned = raw.trim().replace(/\/+$/, '').replace(/^https?:\/\/github\.com\//i, '');
   const parts = cleaned.split('/').filter(Boolean);
   if (parts.length < 2) {
-    return { owner: 'aadamali989-star', repo: 'Maktabadda' };
+    return { owner: 'aadamali989-star', repo: 'Maktabada' };
   }
   return { owner: parts[0], repo: parts[1].replace(/\.git$/i, '') };
 }
