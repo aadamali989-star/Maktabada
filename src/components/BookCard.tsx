@@ -8,12 +8,14 @@ import {
   Loader2,
   Lock,
   MessageSquare,
+  Share2,
   Trash2,
 } from 'lucide-react';
 import type { Book, ReadingProgress } from '../types';
 import { BookCover } from './BookCover';
 import { StarRating } from './StarRating';
 import { triggerBookDownload } from '../services/libraryService';
+import { getShareResultToast, shareBook } from '../services/shareBook';
 
 interface BookCardProps {
   book: Book;
@@ -35,6 +37,7 @@ interface BookCardProps {
   onRate?: (bookId: string, rating: number) => void;
   onDelete?: (bookId: string) => void;
   onToggleDownloadable?: (book: Book) => void;
+  onNotify?: (msg: string) => void;
 }
 
 export function BookCard({
@@ -57,8 +60,20 @@ export function BookCard({
   onRate,
   onDelete,
   onToggleDownloadable,
+  onNotify,
 }: BookCardProps) {
   const [downloading, setDownloading] = useState(false);
+  const [justShared, setJustShared] = useState(false);
+
+  const handleShare = async () => {
+    const result = await shareBook(book);
+    if (result === 'shared' || result === 'copied') {
+      setJustShared(true);
+      window.setTimeout(() => setJustShared(false), 2000);
+    }
+    const msg = getShareResultToast(result);
+    if (msg) onNotify?.(msg);
+  };
   const hasProgress = Boolean(progress && (progress.percentage > 0 || progress.currentPage > 1));
   const pct = progress?.percentage ?? 0;
 
@@ -239,6 +254,24 @@ export function BookCard({
                   <MessageSquare className="w-3.5 h-3.5" />
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => void handleShare()}
+                aria-label={`Share ${book.title}`}
+                title="Share · La wadaag buugga"
+                className={`p-1.5 rounded-md transition-colors ${
+                  justShared
+                    ? 'text-[#14532D] dark:text-[#4ADE80] bg-[#14532D]/10 dark:bg-[#22C55E]/15'
+                    : 'text-[#78716C] dark:text-[#A8A29E] hover:text-[#14532D] dark:hover:text-[#4ADE80] hover:bg-[#F8F6F1] dark:hover:bg-[#292724]'
+                }`}
+              >
+                {justShared ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" />
+                )}
+              </button>
 
               <button
                 type="button"

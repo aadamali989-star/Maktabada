@@ -2101,6 +2101,7 @@ export default function App() {
                     onRate={handleRateBook}
                     onDelete={(id) => setConfirmDeleteId(id)}
                     onToggleDownloadable={handleToggleDownloadable}
+                    onNotify={showToast}
                   />
                 ))}
               </div>

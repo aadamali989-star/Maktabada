@@ -17,6 +17,7 @@ import {
   WifiOff,
   Clock,
   Loader2,
+  Share2,
   SlidersHorizontal,
 } from 'lucide-react';
 import type { Book, ReaderTheme, ReadingProgress } from '../types';
@@ -26,6 +27,7 @@ import {
   resolveBookFileUrl,
   triggerBookDownload,
 } from '../services/libraryService';
+import { getShareResultToast, shareBook } from '../services/shareBook';
 import { StarRating } from './StarRating';
 import { BookComments } from './BookComments';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
@@ -120,6 +122,7 @@ export function ReaderModal({
   const [theme, setTheme] = useState<ReaderTheme>(() => (darkMode ? 'dark' : 'light'));
   const [fontSize, setFontSize] = useState<number>(19);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [justShared, setJustShared] = useState<boolean>(false);
 
   useEffect(() => {
     setTheme((prev) => (darkMode ? 'dark' : prev === 'dark' ? 'light' : prev));
@@ -456,6 +459,16 @@ export function ReaderModal({
     persistNow({ percentage: 0, currentPage: 1, totalPages });
   };
 
+  const handleShareBook = async () => {
+    const result = await shareBook(book);
+    if (result === 'shared' || result === 'copied') {
+      setJustShared(true);
+      window.setTimeout(() => setJustShared(false), 2000);
+    }
+    const msg = getShareResultToast(result);
+    if (msg) onNotify?.(msg);
+  };
+
   const paragraphs = (book.contentText || '')
     .split(/\n\s*\n/)
     .map((p) => p.trim())
@@ -632,6 +645,26 @@ export function ReaderModal({
                 </span>
               )}
             </div>
+
+            {/* Share Book button (Web Share API with clipboard fallback) */}
+            <button
+              type="button"
+              onClick={() => void handleShareBook()}
+              aria-label={`Share ${book.title}`}
+              title="Share · La wadaag buugga"
+              className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                justShared
+                  ? 'border-[#14532D] bg-[#14532D]/15 text-[#14532D] dark:text-[#4ADE80]'
+                  : `${styles.border} ${styles.button}`
+              }`}
+            >
+              {justShared ? (
+                <Check className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Share2 className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden xl:inline">{justShared ? 'La Koobiyay' : 'Share'}</span>
+            </button>
 
             {/* Settings / Info Drawer Toggle (compact on mobile, also offers Rating & External Link) */}
             <button
