@@ -48,12 +48,13 @@ export default defineConfig(({ command }) => {
           ],
         },
         workbox: {
+          importScripts: ['/sw-notifications.js'],
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
           navigateFallback: null,
           globPatterns: ['**/*.{js,mjs,css,ico,png,svg,jpg,webp,woff,woff2}'],
-          globIgnores: ['**/aistudio/**'],
+          globIgnores: ['**/aistudio/**', 'sw-notifications.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {

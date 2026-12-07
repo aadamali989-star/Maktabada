@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  AlertTriangle,
   Bell,
   BellRing,
   Check,
@@ -9,6 +10,7 @@ import {
   Heart,
   LogOut,
   LogIn,
+  Megaphone,
   Moon,
   Sun,
   HardDriveDownload,
@@ -51,6 +53,7 @@ import {
 } from './services/offlineStorage';
 import { normalizeGitHubAssetUrl } from './services/githubHostService';
 import type {
+  AdminAnnouncement,
   AppSection,
   Book,
   DailyReadingLog,
@@ -84,6 +87,18 @@ import {
   writeCachedDailyReminder,
   type DailyReminderSettings,
 } from './services/dailyReminderService';
+import {
+  formatAnnouncementTimestamp,
+  markAllAnnouncementsRead,
+  markAnnouncementRead,
+  markAnnouncementsOsNotified,
+  readCachedAnnouncements,
+  readOsNotifiedAnnouncementIds,
+  readReadAnnouncementIds,
+  showAdminOsNotification,
+  subscribeAnnouncements,
+  writeCachedAnnouncements,
+} from './services/announcementService';
 
 const READER_DARK_MODE_KEY = 'maktabada_reader_dark_mode';
 const RECENTLY_READ_STORAGE_PREFIX = 'maktabada_recently_read_';
@@ -206,7 +221,23 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
   const [notificationModalOpen, setNotificationModalOpen] = useState(false);
+  const [notificationModalTab, setNotificationModalTab] = useState<'inbox' | 'reminder' | undefined>(
+    undefined
+  );
+  const [firestoreAnnouncements, setFirestoreAnnouncements] = useState<AdminAnnouncement[]>([]);
+  const [cachedAnnouncements, setCachedAnnouncements] = useState<AdminAnnouncement[]>(() =>
+    readCachedAnnouncements()
+  );
+  const [announcementsLoaded, setAnnouncementsLoaded] = useState(false);
+  const [readAnnouncementIds, setReadAnnouncementIds] = useState<string[]>(() =>
+    readReadAnnouncementIds(undefined)
+  );
   const openProfileOnAuthRef = useRef(false);
+  const pendingDeepLinkBookIdRef = useRef<string | null>(
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('openBook')
+      : null
+  );
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
   const [readerInitialTab, setReaderInitialTab] = useState<'read' | 'comments'>('read');
   const [userRatings, setUserRatings] = useState<Record<string, number>>({});
@@ -417,6 +448,63 @@ export default function App() {
     );
     return () => unsub();
   }, [authReady, isAdmin]);
+
+  // Subscribe to Admin broadcast announcements (online real-time + localStorage offline cache)
+  useEffect(() => {
+    const unsub = subscribeAnnouncements(
+      Boolean(authReady && isAdmin),
+      (items) => {
+        setFirestoreAnnouncements(items);
+        setAnnouncementsLoaded(true);
+        const activeOnly = items.filter((a) => a.active);
+        setCachedAnnouncements(activeOnly);
+        writeCachedAnnouncements(activeOnly);
+      },
+      () => {
+        setAnnouncementsLoaded(true);
+      }
+    );
+    return () => unsub();
+  }, [authReady, isAdmin]);
+
+  // Sync per-user read announcement IDs when auth state changes
+  useEffect(() => {
+    setReadAnnouncementIds(readReadAnnouncementIds(user?.uid));
+  }, [user?.uid]);
+
+  const allAnnouncements: AdminAnnouncement[] = useMemo(() => {
+    if (firestoreAnnouncements.length > 0) return firestoreAnnouncements;
+    if (isOnline && announcementsLoaded) return [];
+    return cachedAnnouncements;
+  }, [firestoreAnnouncements, cachedAnnouncements, announcementsLoaded, isOnline]);
+
+  const activeAnnouncements: AdminAnnouncement[] = useMemo(
+    () => allAnnouncements.filter((a) => a.active),
+    [allAnnouncements]
+  );
+
+  const unreadAnnouncements: AdminAnnouncement[] = useMemo(() => {
+    const readSet = new Set(readAnnouncementIds);
+    return activeAnnouncements.filter((a) => !readSet.has(a.id));
+  }, [activeAnnouncements, readAnnouncementIds]);
+
+  const latestUnreadAnnouncement = unreadAnnouncements[0] ?? null;
+
+  const handleMarkAnnouncementRead = useCallback(
+    (announcementId: string) => {
+      setReadAnnouncementIds(markAnnouncementRead(user?.uid, announcementId));
+    },
+    [user?.uid]
+  );
+
+  const handleMarkAllAnnouncementsRead = useCallback(() => {
+    setReadAnnouncementIds(
+      markAllAnnouncementsRead(
+        user?.uid,
+        activeAnnouncements.map((a) => a.id)
+      )
+    );
+  }, [user?.uid, activeAnnouncements]);
 
   // Remove any previously seeded sample starter books from Firestore when an Admin is signed in
   useEffect(() => {
@@ -791,6 +879,91 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [books, isOnline, prefetchBook]);
 
+  // Deliver unseen admin announcements as native OS / PWA notifications (background, live, or upon reconnect)
+  useEffect(() => {
+    if (activeAnnouncements.length === 0) return;
+    if (notificationPermission !== 'granted') return;
+
+    const alreadyNotified = new Set(readOsNotifiedAnnouncementIds(user?.uid));
+    const readSet = new Set(readAnnouncementIds);
+    const pending = activeAnnouncements
+      .filter((item) => !alreadyNotified.has(item.id) && !readSet.has(item.id))
+      .slice(0, 3);
+
+    if (pending.length === 0) return;
+
+    markAnnouncementsOsNotified(
+      user?.uid,
+      pending.map((item) => item.id)
+    );
+
+    for (const item of pending) {
+      void showAdminOsNotification(item, (clicked) => {
+        handleMarkAnnouncementRead(clicked.id);
+        if (clicked.bookId) {
+          const target = books.find((b) => b.id === clicked.bookId);
+          if (target) {
+            openBookReader(target, 'read');
+            return;
+          }
+        }
+        setNotificationModalTab('inbox');
+        setNotificationModalOpen(true);
+      });
+    }
+  }, [
+    activeAnnouncements,
+    readAnnouncementIds,
+    notificationPermission,
+    user?.uid,
+    books,
+    handleMarkAnnouncementRead,
+  ]);
+
+  // Open linked book when arriving from an OS notification click (?openBook=... or SW postMessage)
+  useEffect(() => {
+    const targetBookId = pendingDeepLinkBookIdRef.current;
+    if (!targetBookId || books.length === 0) return;
+    const match = books.find((b) => b.id === targetBookId);
+    if (match) {
+      pendingDeepLinkBookIdRef.current = null;
+      openBookReader(match, 'read');
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('openBook');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      } catch {
+        // Ignore history restrictions
+      }
+    }
+  }, [books]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as
+        | { type?: string; bookId?: string; announcementId?: string }
+        | undefined;
+      if (!data || data.type !== 'MAKTABADA_NOTIFICATION_CLICK') return;
+      if (data.announcementId) {
+        handleMarkAnnouncementRead(data.announcementId);
+      }
+      if (data.bookId) {
+        const match = books.find((b) => b.id === data.bookId);
+        if (match) {
+          openBookReader(match, 'read');
+        } else {
+          pendingDeepLinkBookIdRef.current = data.bookId;
+        }
+      } else {
+        setNotificationModalTab('inbox');
+        setNotificationModalOpen(true);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+  }, [books, handleMarkAnnouncementRead]);
+
   const activeBook = useMemo(
     () => (activeBookId ? books.find((b) => b.id === activeBookId) ?? null : null),
     [books, activeBookId]
@@ -1084,24 +1257,40 @@ export default function App() {
               type="button"
               onClick={() => {
                 setNotificationPermission(getBrowserNotificationPermission());
+                setNotificationModalTab(
+                  unreadAnnouncements.length > 0 ? 'inbox' : undefined
+                );
                 setNotificationModalOpen(true);
               }}
-              aria-label="Xasuusinta Maalinlaha ah (Daily Notification)"
-              title="Xasuusinta Maalinlaha ah (Daily Notification)"
-              className={`inline-flex items-center justify-center gap-1.5 h-10 px-3 text-xs font-medium rounded-xl border transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14532D] ${
-                reminderSettings.enabled
+              aria-label={
+                unreadAnnouncements.length > 0
+                  ? `Ogeysiisyada (${unreadAnnouncements.length} aan la akhrin)`
+                  : 'Ogeysiisyada iyo Xasuusinta Maalinlaha ah'
+              }
+              title="Ogeysiisyada & Xasuusinta"
+              className={`relative inline-flex items-center justify-center gap-1.5 h-10 px-3 text-xs font-medium rounded-xl border transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14532D] ${
+                unreadAnnouncements.length > 0 || reminderSettings.enabled
                   ? 'bg-[#14532D]/10 dark:bg-[#15803D]/20 border-[#14532D]/30 dark:border-[#22C55E]/40 text-[#14532D] dark:text-[#4ADE80] hover:bg-[#14532D]/15 dark:hover:bg-[#15803D]/30'
                   : 'bg-white dark:bg-[#1C1B19] border-[#D6CEBE] dark:border-[#383531] text-[#57534E] dark:text-[#D6D3CD] hover:text-[#1C1917] dark:hover:text-[#F5F2EB] hover:bg-[#EFECE5] dark:hover:bg-[#292724]'
               }`}
             >
-              {reminderSettings.enabled ? (
+              {unreadAnnouncements.length > 0 || reminderSettings.enabled ? (
                 <BellRing className="w-4 h-4 shrink-0" />
               ) : (
                 <Bell className="w-4 h-4 shrink-0" />
               )}
               <span className="hidden xl:inline font-mono tabular-nums">
-                {reminderSettings.enabled ? reminderSettings.time : 'Xasuusin'}
+                {unreadAnnouncements.length > 0
+                  ? `${unreadAnnouncements.length} Cusub`
+                  : reminderSettings.enabled
+                  ? reminderSettings.time
+                  : 'Ogeysiis'}
               </span>
+              {unreadAnnouncements.length > 0 && (
+                <span className="xl:hidden font-mono tabular-nums text-[11px] font-semibold">
+                  {unreadAnnouncements.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -1234,6 +1423,116 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {latestUnreadAnnouncement && (() => {
+          const isImportant = latestUnreadAnnouncement.priority === 'important';
+          const linkedBook = latestUnreadAnnouncement.bookId
+            ? books.find((b) => b.id === latestUnreadAnnouncement.bookId)
+            : undefined;
+          return (
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4">
+              <div
+                role="status"
+                aria-live={isImportant ? 'assertive' : 'polite'}
+                className={`rounded-xl px-4 py-3 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  isImportant
+                    ? 'bg-[#FFF7ED] dark:bg-[#2C1A12] border-[#FDBA74] dark:border-[#9A3412]'
+                    : 'bg-white dark:bg-[#1C1B19] border-[#14532D]/35 dark:border-[#22C55E]/35'
+                }`}
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-lg text-white flex items-center justify-center shrink-0 mt-0.5 ${
+                      isImportant
+                        ? 'bg-[#9A3412] dark:bg-[#C2410C]'
+                        : 'bg-[#14532D] dark:bg-[#15803D]'
+                    }`}
+                  >
+                    {isImportant ? (
+                      <AlertTriangle className="w-4 h-4" />
+                    ) : (
+                      <Megaphone className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#78716C] dark:text-[#A8A29E]">
+                      <span
+                        className={`font-semibold ${
+                          isImportant
+                            ? 'text-[#9A3412] dark:text-[#FB923C]'
+                            : 'text-[#14532D] dark:text-[#4ADE80]'
+                        }`}
+                      >
+                        {isImportant ? 'Ogeysiis Muhiim ah' : 'Ogeysiis Maamulka'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        {formatAnnouncementTimestamp(latestUnreadAnnouncement.createdAt)}
+                      </span>
+                      {!isOnline && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Kaydsan (Offline)</span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-sm font-semibold text-[#1C1917] dark:text-[#F5F2EB] leading-snug mt-0.5">
+                      {latestUnreadAnnouncement.title}
+                    </p>
+                    <p className="text-xs sm:text-sm text-[#44403C] dark:text-[#D6D3CD] mt-0.5 line-clamp-2 whitespace-pre-wrap">
+                      {latestUnreadAnnouncement.body}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {linkedBook && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleMarkAnnouncementRead(latestUnreadAnnouncement.id);
+                        openBookReader(linkedBook, 'read');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#14532D] dark:bg-[#15803D] text-white rounded-lg hover:bg-[#0F3F22] dark:hover:bg-[#166534] transition-colors whitespace-nowrap"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>Akhri Buugga</span>
+                    </button>
+                  )}
+                  {notificationPermission === 'default' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRequestReminderPermission()}
+                      className="px-2.5 py-1.5 text-xs font-medium border border-[#D6CEBE] dark:border-[#383531] text-[#1C1917] dark:text-[#F5F2EB] rounded-lg hover:bg-[#EFECE5] dark:hover:bg-[#292724] transition-colors whitespace-nowrap"
+                    >
+                      Oggolow Dibadda
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotificationModalTab('inbox');
+                      setNotificationModalOpen(true);
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-medium text-[#14532D] dark:text-[#4ADE80] hover:underline whitespace-nowrap"
+                  >
+                    {unreadAnnouncements.length > 1
+                      ? `Eeg Dhammaan (${unreadAnnouncements.length})`
+                      : 'Faahfaahin'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleMarkAnnouncementRead(latestUnreadAnnouncement.id)}
+                    aria-label="Xir ogeysiiska"
+                    className="p-1.5 rounded-lg text-[#57534E] dark:text-[#A8A29E] hover:text-[#1C1917] dark:hover:text-[#F5F2EB] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {dailyReminderBanner && (
           <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5">
@@ -1717,7 +2016,9 @@ export default function App() {
         {section === 'admin' && isAdmin && user && (
           <AdminPanel
             adminUid={user.uid}
+            adminName={profile?.name || user.displayName || 'Maamulka maktabada.so'}
             books={books}
+            announcements={allAnnouncements}
             firestoreBooksCount={realFirestoreBooks.length}
             existingCategories={categories.filter((c) => c !== 'Dhammaan')}
             onOpenBook={(b, tab = 'read') => openBookReader(b, tab)}
@@ -1781,6 +2082,8 @@ export default function App() {
 
       <DailyNotificationModal
         open={notificationModalOpen}
+        initialTab={notificationModalTab}
+        isOnline={isOnline}
         enabled={reminderSettings.enabled}
         time={reminderSettings.time}
         goalMinutes={effectiveGoalMinutes}
@@ -1791,7 +2094,18 @@ export default function App() {
         errorMsg={reminderErrorMsg}
         permission={notificationPermission}
         activeBanner={dailyReminderBanner}
+        announcements={activeAnnouncements}
+        readAnnouncementIds={readAnnouncementIds}
+        books={books}
         onClose={() => setNotificationModalOpen(false)}
+        onMarkAnnouncementRead={handleMarkAnnouncementRead}
+        onMarkAllAnnouncementsRead={handleMarkAllAnnouncementsRead}
+        onOpenLinkedBook={(book, announcementId) => {
+          if (announcementId) {
+            handleMarkAnnouncementRead(announcementId);
+          }
+          openBookReader(book, 'read');
+        }}
         onToggleEnabled={() => saveReminderSettings(!reminderSettings.enabled, reminderSettings.time)}
         onSaveTime={(nextTime) => saveReminderSettings(true, nextTime)}
         onRequestPermission={handleRequestReminderPermission}

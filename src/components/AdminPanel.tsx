@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   Lock,
+  Megaphone,
   MessageSquare,
   Pencil,
   Plus,
@@ -25,17 +26,20 @@ import {
   toggleCommentPublished,
   type AdminCommentItem,
 } from '../services/libraryService';
-import type { Book } from '../types';
+import type { AdminAnnouncement, Book } from '../types';
 import { AdminBookEditModal } from './AdminBookEditModal';
+import { AdminNotificationsPanel } from './AdminNotificationsPanel';
 import { AdminUploadPanel } from './AdminUploadPanel';
 import { AdminUsersPanel, type AdminUserWithPresence } from './AdminUsersPanel';
 import { BookCover } from './BookCover';
 
-type AdminTab = 'books' | 'upload' | 'users' | 'comments';
+type AdminTab = 'books' | 'upload' | 'notifications' | 'users' | 'comments';
 
 interface AdminPanelProps {
   adminUid: string;
+  adminName: string;
   books: Book[];
+  announcements: AdminAnnouncement[];
   firestoreBooksCount: number;
   existingCategories: string[];
   onOpenBook: (book: Book, tab?: 'read' | 'comments') => void;
@@ -67,7 +71,9 @@ function formatDate(value: unknown): string {
 
 export function AdminPanel({
   adminUid,
+  adminName,
   books,
+  announcements,
   firestoreBooksCount,
   existingCategories,
   onOpenBook,
@@ -275,6 +281,14 @@ export function AdminPanel({
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
+            onClick={() => setActiveTab('notifications')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white dark:bg-[#1C1B19] border border-[#D6CEBE] dark:border-[#383531] text-[#1C1917] dark:text-[#F5F2EB] rounded-lg hover:bg-[#EFECE5] dark:hover:bg-[#292724] transition-colors whitespace-nowrap shrink-0"
+          >
+            <Megaphone className="w-3.5 h-3.5 text-[#14532D] dark:text-[#4ADE80]" />
+            <span>Dir Ogeysiis</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('upload')}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#14532D] dark:bg-[#15803D] text-white rounded-lg hover:bg-[#0F3F22] dark:hover:bg-[#166534] transition-colors whitespace-nowrap shrink-0"
           >
@@ -336,6 +350,11 @@ export function AdminPanel({
         {[
           { id: 'books' as const, label: `Buugagga (${books.length})`, icon: BookOpen },
           { id: 'upload' as const, label: 'Geli Buug', icon: Plus },
+          {
+            id: 'notifications' as const,
+            label: `Ogeysiisyo (${announcements.length})`,
+            icon: Megaphone,
+          },
           { id: 'users' as const, label: `Isticmaalayaasha (${users.length})`, icon: Users },
           { id: 'comments' as const, label: `Faallooyinka (${comments.length})`, icon: MessageSquare },
         ].map((tab) => {
@@ -789,6 +808,20 @@ export function AdminPanel({
             )}
           </div>
         </div>
+      )}
+
+      {/* Tab: Admin Broadcast Notifications */}
+      {activeTab === 'notifications' && (
+        <AdminNotificationsPanel
+          adminUid={adminUid}
+          adminName={adminName}
+          books={books}
+          announcements={announcements}
+          totalUsersCount={users.length}
+          onlineUsersCount={onlineUsersCount}
+          onOpenBook={(book) => onOpenBook(book, 'read')}
+          onNotify={onNotify}
+        />
       )}
 
       {/* Edit Book Modal */}

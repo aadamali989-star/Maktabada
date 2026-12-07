@@ -180,6 +180,25 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAdminAnnouncement(data) {
+      return data.keys().hasAll([
+          'title', 'body', 'priority', 'bookId', 'authorName', 'createdBy', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'body', 'priority', 'bookId', 'authorName', 'createdBy', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1000
+        && data.priority in ['normal', 'important']
+        && data.bookId is string && data.bookId.size() <= 128
+        && (data.bookId == '' || isValidId(data.bookId))
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && isValidId(data.createdBy)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function matchesAtomicRatingDelta(ratingPath, prevSum, prevCount) {
       let afterRating = getAfter(ratingPath).data.rating;
       return afterRating is int && afterRating >= 1 && afterRating <= 5 && (
@@ -396,6 +415,28 @@ service cloud.firestore {
           ]);
         allow delete: if isValidId(bookId) && isValidId(chunkId) && isAdmin();
       }
+    }
+
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && (existing().active == true || isAdmin());
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isValidId(announcementId)
+        && isAdmin()
+        && isValidAdminAnnouncement(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(announcementId)
+        && isAdmin()
+        && isValidAdminAnnouncement(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().authorName == existing().authorName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'body', 'priority', 'bookId', 'active', 'updatedAt'
+        ]);
+      allow delete: if isValidId(announcementId) && isAdmin();
     }
   }
 }

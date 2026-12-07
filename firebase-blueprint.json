@@ -419,6 +419,74 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AdminAnnouncement": {
+      "title": "AdminAnnouncement",
+      "description": "Broadcast notification message sent by an administrator to all online and offline readers of maktabada.so.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Short headline of the admin notification.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "body": {
+          "type": "string",
+          "description": "Full notification message text.",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "priority": {
+          "type": "string",
+          "description": "Delivery urgency level of the notification.",
+          "enum": ["normal", "important"]
+        },
+        "bookId": {
+          "type": "string",
+          "description": "Optional book ID to open when the reader taps the notification.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Public display name of the admin sender (no email/PII).",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of the administrator who created the announcement.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the announcement is visible to readers."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when the announcement was sent."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest announcement update."
+        }
+      },
+      "required": [
+        "title",
+        "body",
+        "priority",
+        "bookId",
+        "authorName",
+        "createdBy",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -449,6 +517,10 @@
     "/books/{bookId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/BookComment" },
       "description": "Reader discussion comments on published books."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/AdminAnnouncement" },
+      "description": "Broadcast notifications sent by administrators for real-time, background, and offline-sync delivery."
     }
   }
 }

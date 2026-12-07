@@ -92,6 +92,21 @@ export interface BookComment {
   updatedAt: unknown;
 }
 
+export type AnnouncementPriority = 'normal' | 'important';
+
+export interface AdminAnnouncement {
+  id: string;
+  title: string;
+  body: string;
+  priority: AnnouncementPriority;
+  bookId: string;
+  authorName: string;
+  createdBy: string;
+  active: boolean;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
 // Validation boundaries synced verbatim with firebase-blueprint.json & firestore.rules
 export const BLUEPRINT_LIMITS = {
   idPattern: /^[a-zA-Z0-9_-]+$/,
@@ -142,5 +157,14 @@ export const BLUEPRINT_LIMITS = {
     authorNameMax: 120,
     textMin: 1,
     textMax: 1500,
+  },
+  announcement: {
+    titleMin: 1,
+    titleMax: 140,
+    bodyMin: 1,
+    bodyMax: 1000,
+    bookIdMax: 128,
+    authorNameMin: 1,
+    authorNameMax: 120,
   },
 } as const;
