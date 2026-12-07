@@ -31,6 +31,7 @@ import {
   isStarterBook,
   logoutUser,
   rateBook,
+  readLastCachedUserProfile,
   recordDailyReadingSeconds,
   resolveBookFileUrl,
   saveReadingProgress,
@@ -43,13 +44,20 @@ import {
   updateDailyReminderSettings,
 } from './services/libraryService';
 import {
+  addPendingReadingSeconds,
   clearAllOfflineBooks,
   formatOfflineBytes,
+  readCachedReadingLogs,
+  readCachedUserRatings,
   readOfflineBooksMap,
   readOfflineProgressMap,
+  readPendingReadingLogs,
   removeBookFromOffline,
   saveBookForOffline,
   saveOfflineProgress,
+  writeCachedReadingLogs,
+  writeCachedUserRatings,
+  writePendingReadingLogs,
 } from './services/offlineStorage';
 import { normalizeGitHubAssetUrl } from './services/githubHostService';
 import type {
@@ -192,22 +200,10 @@ interface PendingReadingLog {
   seconds: number;
 }
 
-function restorePendingReadingLog(
-  ref: { current: PendingReadingLog | null },
-  pending: PendingReadingLog
-): void {
-  const current = ref.current;
-  if (current && current.uid === pending.uid && current.dateKey === pending.dateKey) {
-    current.seconds += pending.seconds;
-  } else if (!current) {
-    ref.current = pending;
-  }
-}
-
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(() => readLastCachedUserProfile());
 
   const [firestoreBooks, setFirestoreBooks] = useState<Book[]>([]);
   const [cachedBooks, setCachedBooks] = useState<Book[]>(() => readCachedBooks());
@@ -276,16 +272,31 @@ export default function App() {
   } | null>(null);
   const pendingReadingLogRef = useRef<PendingReadingLog | null>(null);
 
-  const flushPendingReadingLog = useCallback(async () => {
+  const persistInMemoryPendingLog = useCallback(() => {
     const pending = pendingReadingLogRef.current;
-    if (!pending || pending.seconds <= 0 || !isOnline) return;
+    if (!pending || pending.seconds <= 0) return;
     pendingReadingLogRef.current = null;
-    try {
-      await recordDailyReadingSeconds(pending.uid, pending.dateKey, pending.seconds);
-    } catch {
-      restorePendingReadingLog(pendingReadingLogRef, pending);
+    addPendingReadingSeconds(pending.uid, pending.dateKey, pending.seconds);
+  }, []);
+
+  const flushPendingReadingLog = useCallback(async () => {
+    persistInMemoryPendingLog();
+    const targetUid = user?.uid;
+    if (!targetUid || !isOnline) return;
+    const queued = readPendingReadingLogs(targetUid);
+    const entries = Object.entries(queued).filter(([, secs]) => secs > 0);
+    if (entries.length === 0) return;
+
+    const remaining: Record<string, number> = {};
+    for (const [dateKey, seconds] of entries) {
+      try {
+        await recordDailyReadingSeconds(targetUid, dateKey, seconds);
+      } catch {
+        remaining[dateKey] = (remaining[dateKey] || 0) + seconds;
+      }
     }
-  }, [isOnline]);
+    writePendingReadingLogs(targetUid, remaining);
+  }, [isOnline, persistInMemoryPendingLog, user?.uid]);
 
   const handleReadingTick = useCallback(
     (bookId: string) => {
@@ -306,13 +317,17 @@ export default function App() {
       if (current) {
         current.seconds += 1;
         if (current.seconds >= 30) {
-          void flushPendingReadingLog();
+          if (isOnline) {
+            void flushPendingReadingLog();
+          } else {
+            persistInMemoryPendingLog();
+          }
         }
       } else {
         pendingReadingLogRef.current = { uid: user.uid, dateKey, seconds: 1 };
       }
     },
-    [user, profile, flushPendingReadingLog]
+    [user, profile, isOnline, flushPendingReadingLog, persistInMemoryPendingLog]
   );
 
   const handleSetReaderDarkMode = (nextValue?: boolean) => {
@@ -523,56 +538,105 @@ export default function App() {
     [firestoreBooks]
   );
 
-  // Fetch current user's existing star ratings for Firestore-backed books
+  // Fetch current user's existing star ratings (with offline localStorage cache)
   useEffect(() => {
-    if (!authReady || !user || realFirestoreBooks.length === 0) {
+    const uid = user?.uid;
+    if (!authReady) return;
+    if (!uid) {
       setUserRatings({});
+      return;
+    }
+    setUserRatings(readCachedUserRatings(uid));
+    if (!isOnline || realFirestoreBooks.length === 0) {
       return;
     }
     let cancelled = false;
     void fetchUserBookRatings(
-      user.uid,
+      uid,
       realFirestoreBooks.map((b) => b.id)
     )
       .then((ratingsMap) => {
-        if (!cancelled) setUserRatings(ratingsMap);
+        if (!cancelled) {
+          setUserRatings(ratingsMap);
+          writeCachedUserRatings(uid, ratingsMap);
+        }
       })
       .catch(() => {
-        // Ignore transient offline/rating lookup errors
+        // Keep cached ratings on transient offline/rating lookup errors
       });
     return () => {
       cancelled = true;
     };
-  }, [authReady, user, realFirestoreBooks]);
+  }, [authReady, user?.uid, isOnline, realFirestoreBooks]);
 
   // Subscribe to signed-in user's per-book reading progress
   useEffect(() => {
+    const uid = user?.uid;
     if (!authReady) return;
-    setRecentViewedMap(readRecentViewedMap(user?.uid));
-    setOfflineProgressMap(readOfflineProgressMap(user?.uid));
-    if (!user) {
+    setRecentViewedMap(readRecentViewedMap(uid));
+    setOfflineProgressMap(readOfflineProgressMap(uid));
+    if (!uid) {
       setReadingProgressMap({});
       return;
     }
-    const unsub = subscribeUserReadingProgress(user.uid, (progressMap) => {
+    const unsub = subscribeUserReadingProgress(uid, (progressMap) => {
       setReadingProgressMap(progressMap);
     });
     return () => unsub();
-  }, [authReady, user]);
+  }, [authReady, user?.uid]);
 
-  // Subscribe to signed-in user's daily reading logs for Firestore-backed 15-minute Reading Streak
+  // Sync newer offline reading progress back to Firestore automatically when reconnecting
+  const syncedOfflineProgressRef = useRef<Record<string, number>>({});
   useEffect(() => {
+    const uid = user?.uid;
+    if (!authReady || !uid || !isOnline || realFirestoreBooks.length === 0) return;
+    const validBookIds = new Set(realFirestoreBooks.map((b) => b.id));
+    for (const [bookId, localProg] of Object.entries(offlineProgressMap)) {
+      if (!validBookIds.has(bookId)) continue;
+      const localMs =
+        toTimestampMillis(localProg.updatedAt) || toTimestampMillis(localProg.createdAt);
+      const remoteProg = readingProgressMap[bookId];
+      const remoteMs = remoteProg
+        ? toTimestampMillis(remoteProg.updatedAt) || toTimestampMillis(remoteProg.createdAt)
+        : 0;
+      const syncKey = `${uid}:${bookId}`;
+      if (localMs > remoteMs && syncedOfflineProgressRef.current[syncKey] !== localMs) {
+        syncedOfflineProgressRef.current[syncKey] = localMs;
+        void saveReadingProgress(uid, bookId, {
+          percentage: localProg.percentage,
+          currentPage: localProg.currentPage,
+          totalPages: localProg.totalPages,
+        }).catch(() => {
+          delete syncedOfflineProgressRef.current[syncKey];
+        });
+      }
+    }
+  }, [authReady, user?.uid, isOnline, offlineProgressMap, readingProgressMap, realFirestoreBooks]);
+
+  // Subscribe to signed-in user's daily reading logs (hydrated instantly from localStorage cache for offline stability)
+  useEffect(() => {
+    const uid = user?.uid;
     if (!authReady) return;
-    if (!user) {
+    if (!uid) {
       setReadingLogsMap({});
       setReadingStreakLoading(false);
       return;
     }
-    setReadingStreakLoading(true);
+    const cachedLogs = readCachedReadingLogs(uid);
+    const hasCachedLogs = Object.keys(cachedLogs).length > 0;
+    if (hasCachedLogs) {
+      setReadingLogsMap(cachedLogs);
+      setReadingStreakLoading(false);
+    } else {
+      setReadingStreakLoading(isOnline);
+    }
     const unsub = subscribeUserReadingLogs(
-      user.uid,
+      uid,
       (logsMap) => {
-        setReadingLogsMap(logsMap);
+        if (Object.keys(logsMap).length > 0 || isOnline) {
+          setReadingLogsMap(logsMap);
+          writeCachedReadingLogs(uid, logsMap);
+        }
         setReadingStreakLoading(false);
       },
       () => {
@@ -580,9 +644,9 @@ export default function App() {
       }
     );
     return () => unsub();
-  }, [authReady, user]);
+  }, [authReady, user?.uid]);
 
-  // Flush pending reading seconds when the page hides or connectivity returns
+  // Persist / flush pending reading seconds when the page hides or connectivity returns
   useEffect(() => {
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
@@ -590,21 +654,27 @@ export default function App() {
       }
     };
     const handlePageHide = () => {
+      persistInMemoryPendingLog();
       void flushPendingReadingLog();
+    };
+    const handleOffline = () => {
+      persistInMemoryPendingLog();
     };
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('offline', handleOffline);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('offline', handleOffline);
     };
-  }, [flushPendingReadingLog]);
+  }, [flushPendingReadingLog, persistInMemoryPendingLog]);
 
   useEffect(() => {
-    if (isOnline) {
+    if (isOnline && user?.uid) {
       void flushPendingReadingLog();
     }
-  }, [isOnline, flushPendingReadingLog]);
+  }, [isOnline, user?.uid, flushPendingReadingLog]);
 
   const readingStreak = useMemo(() => computeReadingStreak(readingLogsMap), [readingLogsMap]);
 
@@ -1040,11 +1110,27 @@ export default function App() {
       showToast('Fadlan soo gal akoonkaaga si aad u kaydsato buugagga aad jeceshahay.');
       return;
     }
-    const alreadyFav = favorites.includes(bookId);
+    const previousFavorites = favorites;
+    const alreadyFav = previousFavorites.includes(bookId);
+    const optimisticFavorites = alreadyFav
+      ? previousFavorites.filter((id) => id !== bookId)
+      : [...previousFavorites, bookId];
+
+    // Optimistic update so Favorites feels instant online and offline
+    setProfile((prev) => (prev ? { ...prev, favorites: optimisticFavorites } : prev));
     try {
-      await toggleFavoriteBook(user.uid, favorites, bookId);
-      showToast(alreadyFav ? 'Buugga waa laga saaray kaydkaaga.' : 'Buugga waxaa lagu daray Favorites.');
+      const { queuedOffline } = await toggleFavoriteBook(user.uid, previousFavorites, bookId);
+      if (queuedOffline) {
+        showToast(
+          alreadyFav
+            ? 'Buugga waa laga saaray (offline — wuxuu la waafajin doonaa marka khadku soo noqdo).'
+            : 'Waxaa lagu daray Favorites (offline — wuxuu la waafajin doonaa marka khadku soo noqdo).'
+        );
+      } else {
+        showToast(alreadyFav ? 'Buugga waa laga saaray kaydkaaga.' : 'Buugga waxaa lagu daray Favorites.');
+      }
     } catch (err) {
+      setProfile((prev) => (prev ? { ...prev, favorites: previousFavorites } : prev));
       showToast(`Favorites lama cusboonaysiin karin: ${extractErrorMessage(err)}`);
     }
   };
@@ -1055,12 +1141,20 @@ export default function App() {
       showToast('Fadlan soo gal akoonkaaga si aad u qiimayso buugagga.');
       return;
     }
+    if (!isOnline) {
+      showToast('Qiimaynta buugagga waxay u baahan tahay khad internet. Fadlan isku day marka aad online noqoto.');
+      return;
+    }
     if (realFirestoreBooks.length === 0) {
       showToast('Fadlan ku dar buugag Firestore si loo qiimeeyo.');
       return;
     }
     const previousRating = userRatings[bookId];
-    setUserRatings((prev) => ({ ...prev, [bookId]: rating }));
+    setUserRatings((prev) => {
+      const next = { ...prev, [bookId]: rating };
+      writeCachedUserRatings(user.uid, next);
+      return next;
+    });
     setRatingBusyBookId(bookId);
     try {
       await rateBook(user.uid, bookId, rating);
@@ -1073,6 +1167,7 @@ export default function App() {
         } else {
           delete next[bookId];
         }
+        writeCachedUserRatings(user.uid, next);
         return next;
       });
       let msg = err instanceof Error ? err.message : String(err);

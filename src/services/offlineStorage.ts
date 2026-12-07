@@ -1,6 +1,7 @@
 import {
   BLUEPRINT_LIMITS,
   type Book,
+  type DailyReadingLog,
   type OfflineBookRecord,
   type ReadingProgress,
 } from '../types';
@@ -268,3 +269,143 @@ export function saveOfflineProgress(
   }
   return updated;
 }
+
+const CACHED_READING_LOGS_PREFIX = 'maktabada_cached_reading_logs_v1_';
+const PENDING_READING_LOGS_PREFIX = 'maktabada_pending_reading_logs_v1_';
+const CACHED_USER_RATINGS_PREFIX = 'maktabada_cached_ratings_v1_';
+
+export function readCachedReadingLogs(
+  uid: string | undefined
+): Record<string, DailyReadingLog> {
+  if (!uid) return {};
+  try {
+    const raw = window.localStorage.getItem(`${CACHED_READING_LOGS_PREFIX}${uid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const result: Record<string, DailyReadingLog> = {};
+    const now = Date.now();
+    for (const [dateKey, entry] of Object.entries(parsed)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const secs = Math.round(Number((entry as { secondsRead?: unknown }).secondsRead || 0));
+      if (Number.isFinite(secs) && secs >= 0) {
+        result[dateKey] = {
+          userId: uid,
+          dateKey,
+          secondsRead: secs,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function writeCachedReadingLogs(
+  uid: string | undefined,
+  logsMap: Record<string, { secondsRead?: number }>
+): void {
+  if (!uid) return;
+  try {
+    const compact: Record<string, { secondsRead: number }> = {};
+    for (const [dateKey, entry] of Object.entries(logsMap)) {
+      const secs = Math.round(Number(entry?.secondsRead || 0));
+      if (Number.isFinite(secs) && secs > 0) {
+        compact[dateKey] = { secondsRead: secs };
+      }
+    }
+    window.localStorage.setItem(`${CACHED_READING_LOGS_PREFIX}${uid}`, JSON.stringify(compact));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function readPendingReadingLogs(uid: string | undefined): Record<string, number> {
+  if (!uid) return {};
+  try {
+    const raw = window.localStorage.getItem(`${PENDING_READING_LOGS_PREFIX}${uid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const result: Record<string, number> = {};
+    for (const [dateKey, val] of Object.entries(parsed)) {
+      const secs = Math.round(Number(val || 0));
+      if (Number.isFinite(secs) && secs > 0) {
+        result[dateKey] = secs;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function writePendingReadingLogs(
+  uid: string | undefined,
+  pending: Record<string, number>
+): void {
+  if (!uid) return;
+  try {
+    const cleaned: Record<string, number> = {};
+    for (const [dateKey, val] of Object.entries(pending)) {
+      const secs = Math.round(Number(val || 0));
+      if (Number.isFinite(secs) && secs > 0) {
+        cleaned[dateKey] = secs;
+      }
+    }
+    if (Object.keys(cleaned).length === 0) {
+      window.localStorage.removeItem(`${PENDING_READING_LOGS_PREFIX}${uid}`);
+    } else {
+      window.localStorage.setItem(`${PENDING_READING_LOGS_PREFIX}${uid}`, JSON.stringify(cleaned));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function addPendingReadingSeconds(
+  uid: string | undefined,
+  dateKey: string,
+  deltaSeconds: number
+): void {
+  if (!uid || deltaSeconds <= 0) return;
+  const current = readPendingReadingLogs(uid);
+  current[dateKey] = (current[dateKey] || 0) + Math.round(deltaSeconds);
+  writePendingReadingLogs(uid, current);
+}
+
+export function readCachedUserRatings(uid: string | undefined): Record<string, number> {
+  if (!uid) return {};
+  try {
+    const raw = window.localStorage.getItem(`${CACHED_USER_RATINGS_PREFIX}${uid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const cleaned: Record<string, number> = {};
+    for (const [bookId, val] of Object.entries(parsed)) {
+      const rating = Number(val);
+      if (Number.isFinite(rating) && rating >= 1 && rating <= 5) {
+        cleaned[bookId] = rating;
+      }
+    }
+    return cleaned;
+  } catch {
+    return {};
+  }
+}
+
+export function writeCachedUserRatings(
+  uid: string | undefined,
+  ratings: Record<string, number>
+): void {
+  if (!uid) return;
+  try {
+    window.localStorage.setItem(`${CACHED_USER_RATINGS_PREFIX}${uid}`, JSON.stringify(ratings));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+

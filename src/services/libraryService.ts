@@ -93,8 +93,81 @@ let storageUnavailableInSession = false;
 const resolvedBlobUrlCache = new Map<string, string>();
 const inFlightBlobResolvers = new Map<string, Promise<string>>();
 
+function isBrowserOnline(): boolean {
+  return typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+}
+
+function isTransientOfflineError(error: unknown): boolean {
+  if (!error) return false;
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'failed-precondition' ||
+    code === 'aborted' ||
+    code === 'auth/network-request-failed' ||
+    msg.includes('client is offline') ||
+    msg.includes('failed to get document because the client is offline') ||
+    msg.includes('network') ||
+    msg.includes('unavailable') ||
+    msg.includes('offline')
+  );
+}
+
+/**
+ * Firestore's persistentLocalCache queues write mutations in IndexedDB immediately
+ * and triggers local onSnapshot updates right away, but the write Promise itself
+ * only resolves after the server acknowledges it. This helper prevents UI buttons
+ * from hanging indefinitely when offline or on a slow/flaky connection.
+ */
+async function settleFirestoreWrite(
+  writePromise: Promise<unknown>,
+  offlineTimeoutMs = 3500
+): Promise<{ queuedOffline: boolean }> {
+  if (!isBrowserOnline()) {
+    void writePromise.catch((err) => {
+      if (!isTransientOfflineError(err)) {
+        console.error('Queued offline Firestore write failed on sync:', err);
+      }
+    });
+    return { queuedOffline: true };
+  }
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let settled = false;
+  try {
+    const result = await Promise.race([
+      writePromise.then(() => {
+        settled = true;
+        return { queuedOffline: false };
+      }),
+      new Promise<{ queuedOffline: boolean }>((resolve) => {
+        timer = setTimeout(() => {
+          if (!settled) {
+            resolve({ queuedOffline: true });
+          }
+        }, offlineTimeoutMs);
+      }),
+    ]);
+
+    if (result.queuedOffline) {
+      void writePromise.catch((err) => {
+        if (!isTransientOfflineError(err)) {
+          console.error('Deferred Firestore write failed:', err);
+        }
+      });
+    }
+    return result;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
 function assertBrowserOnline(): void {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  if (!isBrowserOnline()) {
     throw new Error(
       'Internet ma jiro. Fadlan hubi khadkaaga ka hor intaadan buug soo gelin.'
     );
@@ -520,8 +593,12 @@ const inFlightProfileEnsures = new Map<string, Promise<UserProfile>>();
 const pendingSignupNames = new Map<string, string>();
 
 export async function signInWithGoogle(): Promise<User> {
+  if (!isBrowserOnline()) {
+    throw new Error('Internet ma jiro. Ku soo gelitaanka Google wuxuu u baahan yahay khad internet.');
+  }
   const result = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
-  await ensureUserProfile(result.user);
+  const ensured = await ensureUserProfileSafe(result.user);
+  writeCachedUserProfile(ensured);
   return result.user;
 }
 
@@ -530,13 +607,17 @@ export async function registerWithEmail(
   email: string,
   password: string
 ): Promise<User> {
+  if (!isBrowserOnline()) {
+    throw new Error('Internet ma jiro. Samaynta akoon cusub waxay u baahan tahay khad internet.');
+  }
   const cleanName = sanitizeString(name, BLUEPRINT_LIMITS.user.nameMax) || 'Akhriste';
   const cleanEmail = sanitizeString(email, BLUEPRINT_LIMITS.user.emailMax);
   pendingSignupNames.set(cleanEmail.toLowerCase(), cleanName);
   try {
     const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-    await updateProfile(cred.user, { displayName: cleanName });
-    await ensureUserProfile(cred.user, cleanName);
+    await updateProfile(cred.user, { displayName: cleanName }).catch(() => undefined);
+    const ensured = await ensureUserProfileSafe(cred.user, cleanName);
+    writeCachedUserProfile(ensured);
     return cred.user;
   } finally {
     pendingSignupNames.delete(cleanEmail.toLowerCase());
@@ -544,13 +625,41 @@ export async function registerWithEmail(
 }
 
 export async function loginWithEmail(email: string, password: string): Promise<User> {
+  if (!isBrowserOnline()) {
+    throw new Error('Internet ma jiro. Ku soo gelitaanka akoonka wuxuu u baahan yahay khad internet.');
+  }
   const cleanEmail = sanitizeString(email, BLUEPRINT_LIMITS.user.emailMax);
   const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
-  await ensureUserProfile(cred.user);
+  const ensured = await ensureUserProfileSafe(cred.user);
+  writeCachedUserProfile(ensured);
   return cred.user;
 }
 
 const PROFILE_CACHE_PREFIX = 'maktabada_cached_profile_v1_';
+const LAST_ACTIVE_UID_KEY = 'maktabada_last_active_uid_v1';
+
+function toPlainTimestamp(value: unknown, fallback: number): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (value && typeof value === 'object' && 'toMillis' in value) {
+    try {
+      const ms = (value as { toMillis: () => number }).toMillis();
+      if (Number.isFinite(ms) && ms > 0) return ms;
+    } catch {
+      // Ignore pending serverTimestamp objects
+    }
+  }
+  return fallback;
+}
+
+export function readLastCachedUserProfile(): UserProfile | null {
+  try {
+    const lastUid = window.localStorage.getItem(LAST_ACTIVE_UID_KEY);
+    if (!lastUid) return null;
+    return readCachedUserProfile(lastUid);
+  } catch {
+    return null;
+  }
+}
 
 function readCachedUserProfile(uid: string): UserProfile | null {
   try {
@@ -570,7 +679,7 @@ function readCachedUserProfile(uid: string): UserProfile | null {
       favorites: Array.isArray(parsed.favorites)
         ? parsed.favorites.filter((id): id is string => typeof id === 'string')
         : [],
-      online: true,
+      online: isBrowserOnline(),
       lastSeen: parsed.lastSeen ?? Date.now(),
       createdAt: parsed.createdAt ?? Date.now(),
       updatedAt: parsed.updatedAt ?? Date.now(),
@@ -594,6 +703,8 @@ function readCachedUserProfile(uid: string): UserProfile | null {
 
 function writeCachedUserProfile(profile: UserProfile): void {
   try {
+    const existing = readCachedUserProfile(profile.uid);
+    const now = Date.now();
     const serializable: UserProfile = {
       uid: profile.uid,
       name: profile.name,
@@ -603,9 +714,12 @@ function writeCachedUserProfile(profile: UserProfile): void {
       avatarUrl: profile.avatarUrl || '',
       favorites: Array.isArray(profile.favorites) ? profile.favorites : [],
       online: Boolean(profile.online),
-      lastSeen: Date.now(),
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+      lastSeen: toPlainTimestamp(profile.lastSeen, now),
+      createdAt: toPlainTimestamp(
+        profile.createdAt,
+        toPlainTimestamp(existing?.createdAt, now)
+      ),
+      updatedAt: toPlainTimestamp(profile.updatedAt, now),
       dailyReadingGoalMinutes: profile.dailyReadingGoalMinutes,
       dailyReminderEnabled: profile.dailyReminderEnabled,
       dailyReminderTime: profile.dailyReminderTime,
@@ -614,15 +728,32 @@ function writeCachedUserProfile(profile: UserProfile): void {
       `${PROFILE_CACHE_PREFIX}${profile.uid}`,
       JSON.stringify(serializable)
     );
+    window.localStorage.setItem(LAST_ACTIVE_UID_KEY, profile.uid);
   } catch {
     // Ignore storage quota / privacy mode errors
   }
 }
 
+function patchCachedUserProfile(uid: string, patch: Partial<UserProfile>): void {
+  const existing = readCachedUserProfile(uid);
+  if (!existing) return;
+  writeCachedUserProfile({
+    ...existing,
+    ...patch,
+    uid,
+    updatedAt: Date.now(),
+  });
+}
+
 function clearCachedUserProfile(uid?: string): void {
-  if (!uid) return;
   try {
-    window.localStorage.removeItem(`${PROFILE_CACHE_PREFIX}${uid}`);
+    const lastUid = window.localStorage.getItem(LAST_ACTIVE_UID_KEY);
+    if (!uid || lastUid === uid) {
+      window.localStorage.removeItem(LAST_ACTIVE_UID_KEY);
+    }
+    if (uid) {
+      window.localStorage.removeItem(`${PROFILE_CACHE_PREFIX}${uid}`);
+    }
   } catch {
     // Ignore storage errors
   }
@@ -654,18 +785,61 @@ function buildFallbackUserProfile(user: User): UserProfile {
 }
 
 export async function logoutUser(uid?: string): Promise<void> {
-  clearCachedUserProfile(uid || auth.currentUser?.uid);
-  if (uid) {
+  const targetUid = uid || auth.currentUser?.uid;
+  clearCachedUserProfile(targetUid);
+  if (targetUid && isBrowserOnline()) {
     try {
-      await updatePresenceOffline(uid);
+      await withTimeout(
+        updatePresenceOffline(targetUid),
+        2000,
+        'Presence offline timeout'
+      );
     } catch {
-      // Best-effort offline update before signOut
+      // Best-effort offline update before signOut; never block logout
     }
   }
   await signOut(auth);
 }
 
+async function ensureUserProfileSafe(
+  user: User,
+  preferredName?: string
+): Promise<UserProfile> {
+  const cachedOrFallback = (): UserProfile => {
+    const cached = readCachedUserProfile(user.uid);
+    if (cached) return cached;
+    const fb = buildFallbackUserProfile(user);
+    if (preferredName?.trim()) {
+      fb.name = sanitizeString(preferredName, BLUEPRINT_LIMITS.user.nameMax) || fb.name;
+    }
+    return fb;
+  };
+
+  if (!isBrowserOnline()) {
+    return cachedOrFallback();
+  }
+
+  try {
+    return await withTimeout(
+      ensureUserProfile(user, preferredName),
+      8000,
+      'client is offline'
+    );
+  } catch (error) {
+    if (isTransientOfflineError(error)) {
+      return cachedOrFallback();
+    }
+    // Preserve cached/fallback profile even if Firestore is temporarily unreachable during sign-in
+    console.warn('Deferred ensureUserProfile after transient failure:', error);
+    return cachedOrFallback();
+  }
+}
+
 export async function ensureUserProfile(user: User, preferredName?: string): Promise<UserProfile> {
+  if (!isBrowserOnline()) {
+    return readCachedUserProfile(user.uid) || buildFallbackUserProfile(user);
+  }
+
   const existingTask = inFlightProfileEnsures.get(user.uid);
   if (existingTask) {
     return existingTask;
@@ -690,7 +864,7 @@ export async function ensureUserProfile(user: User, preferredName?: string): Pro
     let opType: OperationType = OperationType.GET;
 
     try {
-      return await runTransaction(db, async (tx) => {
+      const profile = await runTransaction(db, async (tx) => {
         const snap = await tx.get(userDocRef);
 
         if (snap.exists()) {
@@ -732,7 +906,12 @@ export async function ensureUserProfile(user: User, preferredName?: string): Pro
         tx.set(userDocRef, newProfile);
         return newProfile;
       });
+      writeCachedUserProfile(profile);
+      return profile;
     } catch (error) {
+      if (isTransientOfflineError(error)) {
+        return readCachedUserProfile(user.uid) || buildFallbackUserProfile(user);
+      }
       handleFirestoreError(error, opType, userPath);
     }
   })();
@@ -748,7 +927,7 @@ export async function ensureUserProfile(user: User, preferredName?: string): Pro
 export async function updateUserProfileDetails(
   uid: string,
   updates: { name: string; bio: string; avatarUrl?: string }
-): Promise<void> {
+): Promise<{ queuedOffline: boolean }> {
   if (!BLUEPRINT_LIMITS.idPattern.test(uid)) {
     throw new Error('Aqoonsiga isticmaalaha ma saxna.');
   }
@@ -774,9 +953,15 @@ export async function updateUserProfileDetails(
     payload.avatarUrl = sanitizeString(updates.avatarUrl, BLUEPRINT_LIMITS.user.avatarUrlMax);
   }
 
+  patchCachedUserProfile(uid, {
+    name: cleanName,
+    bio: cleanBio,
+    ...(payload.avatarUrl !== undefined ? { avatarUrl: payload.avatarUrl } : {}),
+  });
+
   const userPath = `users/${uid}`;
   try {
-    await updateDoc(doc(db, 'users', uid), payload);
+    return await settleFirestoreWrite(updateDoc(doc(db, 'users', uid), payload));
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
@@ -797,12 +982,16 @@ export async function updateDailyReadingGoal(uid: string, minutes: number): Prom
     Math.max(BLUEPRINT_LIMITS.user.dailyGoalMin, parsed)
   );
 
+  patchCachedUserProfile(uid, { dailyReadingGoalMinutes: clamped });
+
   const userPath = `users/${uid}`;
   try {
-    await updateDoc(doc(db, 'users', uid), {
-      dailyReadingGoalMinutes: clamped,
-      updatedAt: serverTimestamp(),
-    });
+    await settleFirestoreWrite(
+      updateDoc(doc(db, 'users', uid), {
+        dailyReadingGoalMinutes: clamped,
+        updatedAt: serverTimestamp(),
+      })
+    );
     return clamped;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
@@ -824,13 +1013,20 @@ export async function updateDailyReminderSettings(
   }
 
   const cleanEnabled = Boolean(enabled);
+  patchCachedUserProfile(uid, {
+    dailyReminderEnabled: cleanEnabled,
+    dailyReminderTime: trimmedTime,
+  });
+
   const userPath = `users/${uid}`;
   try {
-    await updateDoc(doc(db, 'users', uid), {
-      dailyReminderEnabled: cleanEnabled,
-      dailyReminderTime: trimmedTime,
-      updatedAt: serverTimestamp(),
-    });
+    await settleFirestoreWrite(
+      updateDoc(doc(db, 'users', uid), {
+        dailyReminderEnabled: cleanEnabled,
+        dailyReminderTime: trimmedTime,
+        updatedAt: serverTimestamp(),
+      })
+    );
     return { enabled: cleanEnabled, time: trimmedTime };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
@@ -1019,17 +1215,21 @@ export async function updateUserAvatarUrl(uid: string, rawUrl: string): Promise<
     throw new Error('Link-ga sawirku wuu ka dheer yahay xadka la oggol yahay.');
   }
 
+  patchCachedUserProfile(uid, { avatarUrl: cleanUrl });
+
   const userPath = `users/${uid}`;
   try {
-    await updateDoc(doc(db, 'users', uid), {
-      avatarUrl: cleanUrl,
-      updatedAt: serverTimestamp(),
-    });
+    await settleFirestoreWrite(
+      updateDoc(doc(db, 'users', uid), {
+        avatarUrl: cleanUrl,
+        updatedAt: serverTimestamp(),
+      })
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
 
-  if (auth.currentUser && auth.currentUser.uid === uid) {
+  if (isBrowserOnline() && auth.currentUser && auth.currentUser.uid === uid) {
     if (cleanUrl === '' || (cleanUrl.startsWith('https://') && cleanUrl.length <= 2000)) {
       try {
         await updateProfile(auth.currentUser, { photoURL: cleanUrl || null });
@@ -1062,18 +1262,26 @@ export async function uploadUserAvatar(uid: string, file: File): Promise<string>
 
   let finalAvatarUrl = '';
 
-  try {
-    const safeName = sanitizeFileName(file.name.replace(/\.[^.]+$/, '') || 'avatar');
-    const ext = compressedBlob.type === 'image/webp' ? 'webp' : 'jpg';
-    const avatarPath = `avatars/${uid}/${Date.now()}_${safeName}.${ext}`;
-    const uploadedUrl = await uploadFileWithProgress(avatarPath, compressedBlob, {
-      contentType: compressedBlob.type || 'image/jpeg',
-      stallTimeoutMs: 8000,
-      itemLabel: 'sawirka profile-ka',
-    });
-    finalAvatarUrl = sanitizeString(uploadedUrl, BLUEPRINT_LIMITS.user.avatarUrlMax);
-  } catch {
-    // Graceful fallback when Firebase Storage rules are not yet enabled in Console
+  if (isBrowserOnline()) {
+    try {
+      const safeName = sanitizeFileName(file.name.replace(/\.[^.]+$/, '') || 'avatar');
+      const ext = compressedBlob.type === 'image/webp' ? 'webp' : 'jpg';
+      const avatarPath = `avatars/${uid}/${Date.now()}_${safeName}.${ext}`;
+      const uploadedUrl = await uploadFileWithProgress(avatarPath, compressedBlob, {
+        contentType: compressedBlob.type || 'image/jpeg',
+        stallTimeoutMs: 8000,
+        itemLabel: 'sawirka profile-ka',
+      });
+      finalAvatarUrl = sanitizeString(uploadedUrl, BLUEPRINT_LIMITS.user.avatarUrlMax);
+    } catch {
+      // Graceful fallback when Firebase Storage rules are not yet enabled in Console
+      finalAvatarUrl = await createCompactAvatarDataUrl(
+        img,
+        BLUEPRINT_LIMITS.user.avatarUrlMax
+      );
+    }
+  } else {
+    // Offline: compress directly into a compact inline data URL so it saves immediately and syncs on reconnect
     finalAvatarUrl = await createCompactAvatarDataUrl(
       img,
       BLUEPRINT_LIMITS.user.avatarUrlMax
@@ -1095,21 +1303,71 @@ export function subscribeAuthAndProfile(
   let profileUnsub: Unsubscribe | null = null;
   let presenceCleanup: (() => void) | null = null;
   let activeUid: string | null = null;
+  let activeUser: User | null = null;
   let lastKnownProfile: UserProfile | null = null;
+  let profileSyncedOnline = false;
+
+  const syncProfileWhenOnline = (user: User) => {
+    if (!isBrowserOnline()) return;
+    // Gently refresh auth token if expired after a long offline period
+    void user.getIdToken(false).catch(() => undefined);
+    void ensureUserProfile(user)
+      .then((ensured) => {
+        if (disposed || activeUid !== user.uid) return;
+        profileSyncedOnline = true;
+        lastKnownProfile = ensured;
+        writeCachedUserProfile(ensured);
+        onUpdate({ authReady: true, user, profile: ensured });
+      })
+      .catch((err) => {
+        if (!isTransientOfflineError(err)) {
+          console.error('Failed to ensure user profile:', err);
+        }
+      });
+  };
+
+  // Re-sync account profile & auth token automatically when network returns
+  const handleWindowOnline = () => {
+    if (disposed || !activeUser) return;
+    if (!profileSyncedOnline || isBrowserOnline()) {
+      syncProfileWhenOnline(activeUser);
+    }
+  };
+  window.addEventListener('online', handleWindowOnline);
+
+  // Safety timeout so authReady never stays stuck on a pulsing skeleton if IndexedDB is slow offline
+  const readyFallbackTimer = window.setTimeout(() => {
+    if (disposed || authInitialized) return;
+    authInitialized = true;
+    if (!auth.currentUser && !activeUid) {
+      onUpdate({ authReady: true, user: null, profile: null });
+    }
+  }, 3500);
 
   void auth
     .authStateReady()
     .catch(() => undefined)
     .finally(() => {
+      window.clearTimeout(readyFallbackTimer);
       if (disposed) return;
       authInitialized = true;
       if (!auth.currentUser && !activeUid) {
+        clearCachedUserProfile();
         onUpdate({ authReady: true, user: null, profile: null });
       }
     });
 
   const authUnsub = onAuthStateChanged(auth, (user) => {
     if (disposed) return;
+
+    // Avoid tearing down live listeners if the same user session re-emits
+    if (user && activeUid === user.uid && profileUnsub) {
+      activeUser = user;
+      if (lastKnownProfile) {
+        onUpdate({ authReady: true, user, profile: lastKnownProfile });
+      }
+      return;
+    }
 
     if (profileUnsub) {
       profileUnsub();
@@ -1122,32 +1380,32 @@ export function subscribeAuthAndProfile(
 
     if (!user) {
       activeUid = null;
+      activeUser = null;
       lastKnownProfile = null;
+      profileSyncedOnline = false;
       if (authInitialized) {
+        clearCachedUserProfile();
         onUpdate({ authReady: true, user: null, profile: null });
       }
       return;
     }
 
+    window.clearTimeout(readyFallbackTimer);
     authInitialized = true;
     activeUid = user.uid;
+    activeUser = user;
+    profileSyncedOnline = false;
 
-    // Emit cached or fallback profile immediately so reload never flickers or drops session UI
+    // Emit cached or fallback profile immediately so reload (online or offline) never flickers or drops session UI
     const initialProfile = readCachedUserProfile(user.uid) || buildFallbackUserProfile(user);
     lastKnownProfile = initialProfile;
+    writeCachedUserProfile(initialProfile);
     onUpdate({ authReady: true, user, profile: initialProfile });
 
-    // Ensure profile exists/updates in Firestore without blocking UI hydration
-    void ensureUserProfile(user)
-      .then((ensured) => {
-        if (disposed || activeUid !== user.uid) return;
-        lastKnownProfile = ensured;
-        writeCachedUserProfile(ensured);
-        onUpdate({ authReady: true, user, profile: ensured });
-      })
-      .catch((err) => {
-        console.error('Failed to ensure user profile:', err);
-      });
+    // Ensure profile exists/updates in Firestore when online (deferred cleanly if offline)
+    if (isBrowserOnline()) {
+      syncProfileWhenOnline(user);
+    }
 
     presenceCleanup = setupUserPresence(user.uid);
 
@@ -1158,23 +1416,28 @@ export function subscribeAuthAndProfile(
         if (disposed || activeUid !== user.uid) return;
         if (snap.exists()) {
           const freshProfile = snap.data() as UserProfile;
+          if (!snap.metadata.fromCache) {
+            profileSyncedOnline = true;
+          }
           lastKnownProfile = freshProfile;
           writeCachedUserProfile(freshProfile);
           onUpdate({
             authReady: true,
-            user,
+            user: activeUser || user,
             profile: freshProfile,
           });
         } else if (lastKnownProfile) {
-          onUpdate({ authReady: true, user, profile: lastKnownProfile });
+          onUpdate({ authReady: true, user: activeUser || user, profile: lastKnownProfile });
         }
       },
       (error) => {
         if (disposed || activeUid !== user.uid) return;
-        logSnapshotError(error, OperationType.GET, userPath);
+        if (!isTransientOfflineError(error)) {
+          logSnapshotError(error, OperationType.GET, userPath);
+        }
         // Preserve last known/cached profile on transient network or permission hiccups
         if (lastKnownProfile) {
-          onUpdate({ authReady: true, user, profile: lastKnownProfile });
+          onUpdate({ authReady: true, user: activeUser || user, profile: lastKnownProfile });
         }
       }
     );
@@ -1182,6 +1445,8 @@ export function subscribeAuthAndProfile(
 
   return () => {
     disposed = true;
+    window.clearTimeout(readyFallbackTimer);
+    window.removeEventListener('online', handleWindowOnline);
     authUnsub();
     if (profileUnsub) profileUnsub();
     if (presenceCleanup) presenceCleanup();
@@ -1192,6 +1457,8 @@ function setupUserPresence(uid: string): () => void {
   const userDocRef = doc(db, 'users', uid);
 
   const setFirestoreOnline = async (online: boolean) => {
+    // Do not pile up redundant presence writes in IndexedDB while offline
+    if (!isBrowserOnline()) return;
     try {
       await updateDoc(userDocRef, {
         online,
@@ -1245,21 +1512,27 @@ function setupUserPresence(uid: string): () => void {
     }
   };
 
+  const handleOnline = () => {
+    void setFirestoreOnline(true);
+  };
+
   const handlePageHide = () => {
     void setFirestoreOnline(false);
   };
 
   document.addEventListener('visibilitychange', handleVisibility);
+  window.addEventListener('online', handleOnline);
   window.addEventListener('pagehide', handlePageHide);
 
   const heartbeat = window.setInterval(() => {
-    if (document.visibilityState === 'visible') {
+    if (document.visibilityState === 'visible' && isBrowserOnline()) {
       void setFirestoreOnline(true);
     }
-  }, 45000);
+  }, 60000);
 
   return () => {
     document.removeEventListener('visibilitychange', handleVisibility);
+    window.removeEventListener('online', handleOnline);
     window.removeEventListener('pagehide', handlePageHide);
     window.clearInterval(heartbeat);
     if (rtdbConnectedUnsub) rtdbConnectedUnsub();
@@ -1356,7 +1629,7 @@ export async function toggleFavoriteBook(
   uid: string,
   currentFavorites: string[],
   bookId: string
-): Promise<void> {
+): Promise<{ nextFavorites: string[]; queuedOffline: boolean }> {
   if (!BLUEPRINT_LIMITS.idPattern.test(uid) || !BLUEPRINT_LIMITS.idPattern.test(bookId)) {
     throw new Error('Aqoonsiga isticmaalaha ama buugga ma saxna.');
   }
@@ -1372,11 +1645,16 @@ export async function toggleFavoriteBook(
     ? currentFavorites.filter((id) => id !== bookId)
     : [...currentFavorites, bookId];
 
+  patchCachedUserProfile(uid, { favorites: nextFavorites });
+
   try {
-    await updateDoc(doc(db, 'users', uid), {
-      favorites: nextFavorites,
-      updatedAt: serverTimestamp(),
-    });
+    const { queuedOffline } = await settleFirestoreWrite(
+      updateDoc(doc(db, 'users', uid), {
+        favorites: nextFavorites,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    return { nextFavorites, queuedOffline };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }

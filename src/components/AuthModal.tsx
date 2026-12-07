@@ -42,6 +42,9 @@ function formatAuthError(err: unknown): string {
   if (raw.includes('auth/popup-closed-by-user')) {
     return 'Daaqadda gelitaanka Google waa la xiray ka hor intaan la dhammaystirin.';
   }
+  if (raw.includes('auth/network-request-failed')) {
+    return 'Xiriirka internet-ka ayaa go\'an. Ku soo gelitaanka ama samaynta akoon cusub waxay u baahan tahay khad internet; haddii aad hore u soo gashay akoonkaagu wuxuu shaqaynayaa offline.';
+  }
   return raw;
 }
 

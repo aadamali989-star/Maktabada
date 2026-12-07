@@ -126,8 +126,11 @@ export function ProfileDrawer({
     if (!profile) return;
     setNameInput(profile.name || '');
     setBioInput(profile.bio || '');
+  }, [profile?.uid, profile?.name, profile?.bio]);
+
+  useEffect(() => {
     setAvatarLoadError(false);
-  }, [profile?.uid, profile?.name, profile?.bio, profile?.avatarUrl]);
+  }, [profile?.uid, profile?.avatarUrl]);
 
   useEffect(() => {
     setGoalMinutesInput(String(storedGoalMinutes));
@@ -193,13 +196,17 @@ export function ProfileDrawer({
     setErrorMsg(null);
     setSavingProfile(true);
     try {
-      await updateUserProfileDetails(profile.uid, {
+      const result = await updateUserProfileDetails(profile.uid, {
         name: nameInput,
         bio: bioInput,
       });
       setSavedFlag(true);
       window.setTimeout(() => setSavedFlag(false), 2500);
-      onNotify?.('Xogta boggaaga waa la kaydiyay.');
+      onNotify?.(
+        result.queuedOffline
+          ? 'Xogta boggaaga waa la kaydiyay (offline — waxay la waafajin doontaa marka khadku soo noqdo).'
+          : 'Xogta boggaaga waa la kaydiyay.'
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Xogta lama kaydin karin.';
       setErrorMsg(msg);
