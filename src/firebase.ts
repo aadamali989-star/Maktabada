@@ -36,17 +36,15 @@ export const app = initializeApp(appConfig);
 function createPersistentAuth(): Auth {
   try {
     return initializeAuth(app, {
-      persistence: [
-        indexedDBLocalPersistence,
-        browserLocalPersistence,
-        browserSessionPersistence,
-      ],
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence],
       popupRedirectResolver: browserPopupRedirectResolver,
     });
   } catch {
     const existing = getAuth(app);
     void setPersistence(existing, indexedDBLocalPersistence).catch(() =>
-      setPersistence(existing, browserLocalPersistence).catch(() => undefined)
+      setPersistence(existing, browserLocalPersistence).catch(() =>
+        setPersistence(existing, browserSessionPersistence).catch(() => undefined)
+      )
     );
     return existing;
   }
@@ -54,6 +52,31 @@ function createPersistentAuth(): Auth {
 
 export const auth = createPersistentAuth();
 export const googleProvider = new GoogleAuthProvider();
+
+export async function ensureLocalAuthPersistence(): Promise<void> {
+  try {
+    await setPersistence(auth, indexedDBLocalPersistence);
+  } catch {
+    try {
+      await setPersistence(auth, browserLocalPersistence);
+    } catch {
+      // Ignore restricted private-mode storage
+    }
+  }
+}
+
+export function requestPersistentBrowserStorage(): void {
+  if (typeof navigator === 'undefined' || !navigator.storage?.persist) return;
+  void navigator.storage
+    .persisted()
+    .then((already) => {
+      if (!already) {
+        return navigator.storage.persist();
+      }
+      return true;
+    })
+    .catch(() => undefined);
+}
 
 function createFirestoreDb(): Firestore {
   try {

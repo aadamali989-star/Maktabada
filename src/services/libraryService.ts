@@ -40,9 +40,11 @@ import {
 import {
   auth,
   db,
+  ensureLocalAuthPersistence,
   googleProvider,
   handleFirestoreError,
   OperationType,
+  requestPersistentBrowserStorage,
   rtdb,
   storage,
 } from '../firebase';
@@ -591,11 +593,15 @@ function logSnapshotError(
 
 const inFlightProfileEnsures = new Map<string, Promise<UserProfile>>();
 const pendingSignupNames = new Map<string, string>();
+let explicitLogoutInProgress = false;
 
 export async function signInWithGoogle(): Promise<User> {
   if (!isBrowserOnline()) {
     throw new Error('Internet ma jiro. Ku soo gelitaanka Google wuxuu u baahan yahay khad internet.');
   }
+  explicitLogoutInProgress = false;
+  await ensureLocalAuthPersistence();
+  requestPersistentBrowserStorage();
   const result = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
   const ensured = await ensureUserProfileSafe(result.user);
   writeCachedUserProfile(ensured);
@@ -610,6 +616,9 @@ export async function registerWithEmail(
   if (!isBrowserOnline()) {
     throw new Error('Internet ma jiro. Samaynta akoon cusub waxay u baahan tahay khad internet.');
   }
+  explicitLogoutInProgress = false;
+  await ensureLocalAuthPersistence();
+  requestPersistentBrowserStorage();
   const cleanName = sanitizeString(name, BLUEPRINT_LIMITS.user.nameMax) || 'Akhriste';
   const cleanEmail = sanitizeString(email, BLUEPRINT_LIMITS.user.emailMax);
   pendingSignupNames.set(cleanEmail.toLowerCase(), cleanName);
@@ -628,6 +637,9 @@ export async function loginWithEmail(email: string, password: string): Promise<U
   if (!isBrowserOnline()) {
     throw new Error('Internet ma jiro. Ku soo gelitaanka akoonka wuxuu u baahan yahay khad internet.');
   }
+  explicitLogoutInProgress = false;
+  await ensureLocalAuthPersistence();
+  requestPersistentBrowserStorage();
   const cleanEmail = sanitizeString(email, BLUEPRINT_LIMITS.user.emailMax);
   const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
   const ensured = await ensureUserProfileSafe(cred.user);
@@ -785,6 +797,7 @@ function buildFallbackUserProfile(user: User): UserProfile {
 }
 
 export async function logoutUser(uid?: string): Promise<void> {
+  explicitLogoutInProgress = true;
   const targetUid = uid || auth.currentUser?.uid;
   clearCachedUserProfile(targetUid);
   if (targetUid && isBrowserOnline()) {
@@ -798,7 +811,14 @@ export async function logoutUser(uid?: string): Promise<void> {
       // Best-effort offline update before signOut; never block logout
     }
   }
-  await signOut(auth);
+  try {
+    await signOut(auth);
+  } finally {
+    // Keep explicitLogoutInProgress true briefly so any immediate onAuthStateChanged(null) clears state cleanly
+    window.setTimeout(() => {
+      explicitLogoutInProgress = false;
+    }, 500);
+  }
 }
 
 async function ensureUserProfileSafe(
@@ -1335,14 +1355,16 @@ export function subscribeAuthAndProfile(
   };
   window.addEventListener('online', handleWindowOnline);
 
-  // Safety timeout so authReady never stays stuck on a pulsing skeleton if IndexedDB is slow offline
+  // Safety timeout so authReady never stays stuck on a pulsing skeleton if IndexedDB is slow offline.
+  // Never wipes a previously cached signed-in account unless the user explicitly clicked Log Out.
   const readyFallbackTimer = window.setTimeout(() => {
     if (disposed || authInitialized) return;
     authInitialized = true;
     if (!auth.currentUser && !activeUid) {
-      onUpdate({ authReady: true, user: null, profile: null });
+      const stickyProfile = explicitLogoutInProgress ? null : readLastCachedUserProfile();
+      onUpdate({ authReady: true, user: null, profile: stickyProfile });
     }
-  }, 3500);
+  }, 5000);
 
   void auth
     .authStateReady()
@@ -1352,8 +1374,14 @@ export function subscribeAuthAndProfile(
       if (disposed) return;
       authInitialized = true;
       if (!auth.currentUser && !activeUid) {
-        clearCachedUserProfile();
-        onUpdate({ authReady: true, user: null, profile: null });
+        if (explicitLogoutInProgress) {
+          clearCachedUserProfile();
+          onUpdate({ authReady: true, user: null, profile: null });
+        } else {
+          // Keep last signed-in profile persisted across offline restarts / slow storage
+          const stickyProfile = readLastCachedUserProfile();
+          onUpdate({ authReady: true, user: null, profile: stickyProfile });
+        }
       }
     });
 
@@ -1381,20 +1409,29 @@ export function subscribeAuthAndProfile(
     if (!user) {
       activeUid = null;
       activeUser = null;
-      lastKnownProfile = null;
       profileSyncedOnline = false;
-      if (authInitialized) {
+      if (explicitLogoutInProgress) {
+        lastKnownProfile = null;
         clearCachedUserProfile();
         onUpdate({ authReady: true, user: null, profile: null });
+        return;
+      }
+      if (authInitialized) {
+        // Preserve sticky cached profile until the user explicitly chooses "Ka Bax"
+        const stickyProfile = lastKnownProfile || readLastCachedUserProfile();
+        lastKnownProfile = stickyProfile;
+        onUpdate({ authReady: true, user: null, profile: stickyProfile });
       }
       return;
     }
 
     window.clearTimeout(readyFallbackTimer);
+    explicitLogoutInProgress = false;
     authInitialized = true;
     activeUid = user.uid;
     activeUser = user;
     profileSyncedOnline = false;
+    requestPersistentBrowserStorage();
 
     // Emit cached or fallback profile immediately so reload (online or offline) never flickers or drops session UI
     const initialProfile = readCachedUserProfile(user.uid) || buildFallbackUserProfile(user);

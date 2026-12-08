@@ -342,7 +342,8 @@ export default function App() {
     });
   };
 
-  const isAdmin = profile?.role === 'admin';
+  const isAdmin = Boolean(user && profile?.role === 'admin');
+  const hasAccountSession = Boolean(user || profile);
 
   const prefetchBook = useCallback(
     (book: Book) => {
@@ -420,7 +421,7 @@ export default function App() {
       setAuthReady(ready);
       setUser(u);
       setProfile(p);
-      if (ready && !u) {
+      if (ready && !u && !p) {
         openProfileOnAuthRef.current = false;
         setProfileDrawerOpen(false);
       }
@@ -1286,7 +1287,11 @@ export default function App() {
   const handleLogout = async () => {
     try {
       await flushPendingReadingLog();
-      await logoutUser(user?.uid);
+      const targetUid = user?.uid || profile?.uid;
+      setUser(null);
+      setProfile(null);
+      setProfileDrawerOpen(false);
+      await logoutUser(targetUid);
       if (section === 'admin') {
         handleSelectSection('library');
       }
@@ -1426,12 +1431,12 @@ export default function App() {
               </span>
             </button>
 
-            {!authReady ? (
+            {!authReady && !hasAccountSession ? (
               <div
                 aria-hidden="true"
                 className="h-10 w-24 rounded-xl bg-[#EFECE5] dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] animate-pulse shrink-0"
               />
-            ) : user ? (
+            ) : hasAccountSession ? (
               <>
                 <button
                   type="button"
@@ -2034,7 +2039,7 @@ export default function App() {
             )}
 
             {/* Books Grid */}
-            {section === 'favorites' && !user ? (
+            {section === 'favorites' && !hasAccountSession ? (
               <div className="bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] rounded-xl p-12 text-center">
                 <Heart className="w-8 h-8 text-[#78716C] dark:text-[#A8A29E] mx-auto mb-3" />
                 <h3 className="font-serif text-xl font-semibold text-[#1C1917] dark:text-[#F5F2EB] mb-2">
