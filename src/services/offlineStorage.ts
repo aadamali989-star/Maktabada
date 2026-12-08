@@ -6,10 +6,136 @@ import {
   type ReadingProgress,
 } from '../types';
 import { isMaktabadaCloudFileUrl, isStarterBook, resolveBookFileUrl } from './libraryService';
+import { normalizeGitHubAssetUrl } from './githubHostService';
 
 const OFFLINE_BOOKS_STORAGE_KEY = 'maktabada_offline_books_v1';
 const OFFLINE_PROGRESS_STORAGE_PREFIX = 'maktabada_offline_progress_';
-const MAX_INLINE_FILE_BYTES = 900 * 1024; // Keep binary fallback safely within localStorage ~5MB budget
+const MAX_INLINE_FILE_BYTES = 900 * 1024; // Fallback cap only when IndexedDB is unavailable
+const MAX_INDEXEDDB_FILE_BYTES = 100 * 1024 * 1024; // Up to 100 MB per book in IndexedDB
+const OFFLINE_DB_NAME = 'maktabada_offline_db_v1';
+const OFFLINE_FILES_STORE = 'bookFiles';
+
+const offlineBlobUrlCache = new Map<string, string>();
+let offlineDbPromise: Promise<IDBDatabase | null> | null = null;
+
+function openOfflineDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (offlineDbPromise) return offlineDbPromise;
+
+  offlineDbPromise = new Promise<IDBDatabase | null>((resolve) => {
+    try {
+      const request = indexedDB.open(OFFLINE_DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(OFFLINE_FILES_STORE)) {
+          db.createObjectStore(OFFLINE_FILES_STORE);
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => {
+        offlineDbPromise = null;
+        resolve(null);
+      };
+      request.onblocked = () => resolve(null);
+    } catch {
+      offlineDbPromise = null;
+      resolve(null);
+    }
+  });
+  return offlineDbPromise;
+}
+
+function revokeOfflineBlobUrl(bookId: string): void {
+  const existing = offlineBlobUrlCache.get(bookId);
+  if (!existing) return;
+  try {
+    URL.revokeObjectURL(existing);
+  } catch {
+    // Ignore revoke errors
+  }
+  offlineBlobUrlCache.delete(bookId);
+}
+
+export async function saveOfflineBookBlob(bookId: string, blob: Blob): Promise<boolean> {
+  if (!blob || blob.size <= 0 || blob.size > MAX_INDEXEDDB_FILE_BYTES) return false;
+  const db = await openOfflineDb();
+  if (!db) return false;
+
+  return new Promise<boolean>((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_FILES_STORE, 'readwrite');
+      tx.objectStore(OFFLINE_FILES_STORE).put(blob, bookId);
+      tx.oncomplete = () => {
+        revokeOfflineBlobUrl(bookId);
+        resolve(true);
+      };
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export function getSyncOfflineBookBlobUrl(bookId: string): string | null {
+  return offlineBlobUrlCache.get(bookId) ?? null;
+}
+
+export async function getOfflineBookBlobUrl(bookId: string): Promise<string | null> {
+  const cached = offlineBlobUrlCache.get(bookId);
+  if (cached) return cached;
+
+  const db = await openOfflineDb();
+  if (!db) return null;
+
+  return new Promise<string | null>((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_FILES_STORE, 'readonly');
+      const req = tx.objectStore(OFFLINE_FILES_STORE).get(bookId);
+      req.onsuccess = () => {
+        const result = req.result;
+        if (result instanceof Blob && result.size > 0) {
+          const url = URL.createObjectURL(result);
+          offlineBlobUrlCache.set(bookId, url);
+          resolve(url);
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export function deleteOfflineBookBlob(bookId: string): void {
+  revokeOfflineBlobUrl(bookId);
+  void openOfflineDb().then((db) => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(OFFLINE_FILES_STORE, 'readwrite');
+      tx.objectStore(OFFLINE_FILES_STORE).delete(bookId);
+    } catch {
+      // Best-effort cleanup
+    }
+  });
+}
+
+export function clearAllOfflineBookBlobs(): void {
+  for (const bookId of Array.from(offlineBlobUrlCache.keys())) {
+    revokeOfflineBlobUrl(bookId);
+  }
+  void openOfflineDb().then((db) => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(OFFLINE_FILES_STORE, 'readwrite');
+      tx.objectStore(OFFLINE_FILES_STORE).clear();
+    } catch {
+      // Best-effort cleanup
+    }
+  });
+}
 
 function normalizeTimestamp(val: unknown): number {
   if (!val) return 0;
@@ -110,40 +236,38 @@ export async function saveBookForOffline(
 
   let contentText = book.contentText || '';
   let fileUrl = book.fileUrl || '';
+  let storedBlobBytes = 0;
 
-  // If this is a downloadable text book without inline contentText, try fetching the text file
-  if (!contentText.trim() && fileUrl && book.fileType === 'txt') {
-    try {
-      const response = await fetch(fileUrl);
-      if (response.ok) {
-        const fetchedText = await response.text();
-        if (fetchedText.trim()) {
-          contentText = fetchedText.slice(0, BLUEPRINT_LIMITS.book.contentTextMax);
-        }
-      }
-    } catch {
-      // Best-effort fetch; proceed with available metadata/description
-    }
-  } else if (
-    !contentText.trim() &&
-    fileUrl &&
-    !fileUrl.startsWith('data:') &&
-    book.fileType === 'pdf'
-  ) {
-    // Best-effort inline cache for small PDFs so they can even render offline
+  if (fileUrl && !fileUrl.startsWith('data:')) {
     try {
       const fetchTarget = isMaktabadaCloudFileUrl(fileUrl)
         ? await resolveBookFileUrl(book)
-        : fileUrl;
+        : normalizeGitHubAssetUrl(fileUrl);
       const response = await fetch(fetchTarget);
       if (response.ok) {
-        const blob = await response.blob();
-        if (blob.size > 0 && blob.size <= MAX_INLINE_FILE_BYTES) {
-          fileUrl = await blobToDataUrl(blob);
+        if (book.fileType === 'txt' && !contentText.trim()) {
+          const fetchedText = await response.text();
+          if (fetchedText.trim()) {
+            contentText = fetchedText.slice(0, BLUEPRINT_LIMITS.book.contentTextMax);
+            const txtBlob = new Blob([fetchedText], { type: 'text/plain;charset=utf-8' });
+            const saved = await saveOfflineBookBlob(book.id, txtBlob);
+            if (saved) storedBlobBytes = txtBlob.size;
+          }
+        } else {
+          const blob = await response.blob();
+          if (blob.size > 0) {
+            const savedInIdb = await saveOfflineBookBlob(book.id, blob);
+            if (savedInIdb) {
+              storedBlobBytes = blob.size;
+            } else if (blob.size <= MAX_INLINE_FILE_BYTES) {
+              // Private-mode fallback when IndexedDB is blocked
+              fileUrl = await blobToDataUrl(blob);
+            }
+          }
         }
       }
     } catch {
-      // Ignore CORS or network restrictions
+      // Best-effort fetch; if offline or CORS-blocked, keep available metadata/text
     }
   }
 
@@ -177,7 +301,8 @@ export async function saveBookForOffline(
     savedAt: Date.now(),
     sizeBytes: 0,
   };
-  draftRecord.sizeBytes = getUtf8ByteLength(JSON.stringify(draftRecord));
+  draftRecord.sizeBytes =
+    getUtf8ByteLength(JSON.stringify(draftRecord)) + storedBlobBytes;
 
   const current = readOfflineBooksMap();
   const nextMap: Record<string, OfflineBookRecord> = {
@@ -192,6 +317,7 @@ export async function saveBookForOffline(
 export function removeBookFromOffline(
   bookId: string
 ): Record<string, OfflineBookRecord> {
+  deleteOfflineBookBlob(bookId);
   const current = readOfflineBooksMap();
   if (!(bookId in current)) return current;
   const nextMap = { ...current };
@@ -201,6 +327,7 @@ export function removeBookFromOffline(
 }
 
 export function clearAllOfflineBooks(): Record<string, OfflineBookRecord> {
+  clearAllOfflineBookBlobs();
   try {
     window.localStorage.removeItem(OFFLINE_BOOKS_STORAGE_KEY);
   } catch {

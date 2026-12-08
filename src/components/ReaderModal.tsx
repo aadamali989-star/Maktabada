@@ -28,6 +28,10 @@ import {
   triggerBookDownload,
 } from '../services/libraryService';
 import { getShareResultToast, shareBook } from '../services/shareBook';
+import {
+  getOfflineBookBlobUrl,
+  getSyncOfflineBookBlobUrl,
+} from '../services/offlineStorage';
 import { StarRating } from './StarRating';
 import { BookComments } from './BookComments';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
@@ -134,7 +138,13 @@ export function ReaderModal({
   };
   const [viewMode, setViewMode] = useState<'text' | 'file' | 'comments'>(() => {
     if (initialTab === 'comments') return 'comments';
-    if (!isOnline && book?.contentText?.trim() && !book?.fileUrl?.startsWith('data:') && !book?.fileUrl?.startsWith('blob:')) {
+    if (
+      !isOnline &&
+      !isOfflineSaved &&
+      book?.contentText?.trim() &&
+      !book?.fileUrl?.startsWith('data:') &&
+      !book?.fileUrl?.startsWith('blob:')
+    ) {
       return 'text';
     }
     const isPdf = Boolean(
@@ -193,7 +203,7 @@ export function ReaderModal({
   onReadingTickRef.current = onReadingTick;
 
   const [resolvedFileUrl, setResolvedFileUrl] = useState<string>(() =>
-    book ? getCachedBookFileUrl(book) || '' : ''
+    book ? getSyncOfflineBookBlobUrl(book.id) || getCachedBookFileUrl(book) || '' : ''
   );
   const [resolvingFile, setResolvingFile] = useState<boolean>(false);
   const [fileResolveError, setFileResolveError] = useState<string>('');
@@ -207,35 +217,62 @@ export function ReaderModal({
       return;
     }
 
-    const syncCached = getCachedBookFileUrl(book);
-    if (syncCached) {
-      setResolvedFileUrl(syncCached);
+    let cancelled = false;
+    const syncOffline = getSyncOfflineBookBlobUrl(book.id);
+    if (syncOffline) {
+      setResolvedFileUrl(syncOffline);
       setResolvingFile(false);
       setFileResolveError('');
       return;
     }
 
-    let cancelled = false;
-    setResolvingFile(true);
-    setFileResolveError('');
-    setResolvedFileUrl('');
+    const resolve = async () => {
+      // Check IndexedDB offline file store first (works completely offline and avoids network latency)
+      if (isOfflineSaved || !isOnline) {
+        const idbUrl = await getOfflineBookBlobUrl(book.id);
+        if (cancelled) return;
+        if (idbUrl) {
+          setResolvedFileUrl(idbUrl);
+          setResolvingFile(false);
+          setFileResolveError('');
+          return;
+        }
+      }
 
-    resolveBookFileUrl(book, isAdmin)
-      .then((url) => {
+      const syncCached = getCachedBookFileUrl(book);
+      if (syncCached) {
+        setResolvedFileUrl(syncCached);
+        setResolvingFile(false);
+        setFileResolveError('');
+        return;
+      }
+
+      setResolvingFile(true);
+      setFileResolveError('');
+      setResolvedFileUrl('');
+
+      try {
+        const url = await resolveBookFileUrl(book, isAdmin);
         if (cancelled) return;
         setResolvedFileUrl(url);
         setResolvingFile(false);
-      })
-      .catch((err) => {
+      } catch (err) {
         if (cancelled) return;
-        setFileResolveError(extractErrorMessage(err, 'Faylka buugga lama furi karin.'));
+        setFileResolveError(
+          !isOnline
+            ? 'Buuggan weli laguma kaydin kaydka Offline. Fadlan guji "Kaydi Offline" marka aad internet haysato.'
+            : extractErrorMessage(err, 'Faylka buugga lama furi karin.')
+        );
         setResolvingFile(false);
-      });
+      }
+    };
+
+    void resolve();
 
     return () => {
       cancelled = true;
     };
-  }, [book, isAdmin, fileRetryTick]);
+  }, [book, isAdmin, isOfflineSaved, isOnline, fileRetryTick]);
 
   useEffect(() => {
     setSessionSeconds(0);

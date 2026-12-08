@@ -13,6 +13,13 @@ export default defineConfig(({ command }) => {
       VitePWA({
         disable: command === 'serve',
         registerType: 'autoUpdate',
+        includeAssets: [
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
         manifest: {
           id: '/',
           name: 'maktabada.so — Maktabadda Dhijitaalka ah',
@@ -52,30 +59,20 @@ export default defineConfig(({ command }) => {
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
-          navigateFallback: null,
-          globPatterns: ['**/*.{js,mjs,css,ico,png,svg,jpg,webp,woff,woff2}'],
-          globIgnores: ['**/aistudio/**', 'sw-notifications.js'],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/aistudio\//, /^\/sw\.js$/],
+          ignoreURLParametersMatching: [/^openBook$/, /^utm_/, /^fbclid$/],
+          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,jpg,jpeg,webp,woff,woff2}'],
+          globIgnores: ['**/aistudio/**', 'sw-notifications.js', '200.html'],
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           runtimeCaching: [
-            {
-              urlPattern: ({ request, url }) =>
-                request.mode === 'navigate' && !url.pathname.startsWith('/api/'),
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'pages-cache',
-                networkTimeoutSeconds: 3,
-                cacheableResponse: {
-                  statuses: [200],
-                },
-              },
-            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'google-fonts-cache',
                 expiration: {
-                  maxEntries: 10,
+                  maxEntries: 15,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
                 },
                 cacheableResponse: {
@@ -89,12 +86,46 @@ export default defineConfig(({ command }) => {
               options: {
                 cacheName: 'gstatic-fonts-cache',
                 expiration: {
-                  maxEntries: 10,
+                  maxEntries: 30,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
                 },
+              },
+            },
+            {
+              urlPattern: ({ request, url }) =>
+                request.destination === 'image' ||
+                url.pathname.startsWith('/api/r2-storage/file/covers/') ||
+                /\.(png|jpe?g|webp|gif|svg|avif)(\?.*)?$/i.test(url.pathname),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'maktabada-images-cache',
+                expiration: {
+                  maxEntries: 150,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ url }) =>
+                url.pathname.startsWith('/api/r2-storage/file/books/') ||
+                /\.(pdf|epub|txt)(\?.*)?$/i.test(url.pathname),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'maktabada-book-files-cache',
+                expiration: {
+                  maxEntries: 35,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+                rangeRequests: true,
               },
             },
           ],

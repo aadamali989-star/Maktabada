@@ -390,15 +390,27 @@ export default function App() {
     document.documentElement.classList.toggle('dark', readerDarkMode);
   }, [readerDarkMode]);
 
-  // Track browser online / offline connectivity
+  // Track browser online / offline connectivity and PWA offline-ready notification
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
+    const handleOfflineReady = () => {
+      setToastMessage('maktabada.so hadda way diyaar u tahay in lagu isticmaalo Offline (internet la\'aan).');
+      window.setTimeout(() => {
+        setToastMessage((prev) =>
+          prev === 'maktabada.so hadda way diyaar u tahay in lagu isticmaalo Offline (internet la\'aan).'
+            ? null
+            : prev
+        );
+      }, 4000);
+    };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('maktabada-offline-ready', handleOfflineReady);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('maktabada-offline-ready', handleOfflineReady);
     };
   }, []);
 
@@ -1230,7 +1242,7 @@ export default function App() {
     try {
       const nextMap = await saveBookForOffline(book);
       setOfflineBooksMap(nextMap);
-      showToast('Buugga waxaa loo kaydiyay akhriska Offline (localStorage).');
+      showToast('Buugga waa la kaydiyay — hadda waxaad ku akhrisan kartaa Offline (internet la\'aan).');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Buugga lama kaydin karin.');
     } finally {

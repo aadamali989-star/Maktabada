@@ -31,7 +31,7 @@ if (import.meta.env.DEV) {
     const hadController = Boolean(navigator.serviceWorker.controller);
     let refreshing = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadController || refreshing) return;
+      if (!hadController || refreshing || navigator.onLine === false) return;
       refreshing = true;
       window.location.reload();
     });
@@ -39,14 +39,22 @@ if (import.meta.env.DEV) {
 
   registerSW({
     immediate: true,
+    onOfflineReady() {
+      try {
+        window.dispatchEvent(new CustomEvent('maktabada-offline-ready'));
+      } catch {
+        // Ignore custom event errors
+      }
+    },
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
       const checkUpdate = () => {
-        if (document.visibilityState === 'visible') {
+        if (document.visibilityState === 'visible' && navigator.onLine !== false) {
           void registration.update().catch(() => undefined);
         }
       };
       document.addEventListener('visibilitychange', checkUpdate);
+      window.addEventListener('online', checkUpdate);
       window.setInterval(checkUpdate, 5 * 60 * 1000);
     },
   });
