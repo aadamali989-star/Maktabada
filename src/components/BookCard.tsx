@@ -3,6 +3,7 @@ import {
   BookOpen,
   Check,
   Download,
+  Eye,
   HardDriveDownload,
   Heart,
   Loader2,
@@ -11,10 +12,10 @@ import {
   Share2,
   Trash2,
 } from 'lucide-react';
-import type { Book, ReadingProgress } from '../types';
+import type { Book, ReadingProgress, WriterProfile } from '../types';
 import { BookCover } from './BookCover';
 import { StarRating } from './StarRating';
-import { triggerBookDownload } from '../services/libraryService';
+import { formatBookViewCount, triggerBookDownload } from '../services/libraryService';
 import { getShareResultToast, shareBook } from '../services/shareBook';
 
 interface BookCardProps {
@@ -37,6 +38,8 @@ interface BookCardProps {
   onRate?: (bookId: string, rating: number) => void;
   onDelete?: (bookId: string) => void;
   onToggleDownloadable?: (book: Book) => void;
+  creatorWriter?: WriterProfile;
+  onSelectAuthor?: (writerKey: string) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -60,6 +63,8 @@ export function BookCard({
   onRate,
   onDelete,
   onToggleDownloadable,
+  creatorWriter,
+  onSelectAuthor,
   onNotify,
 }: BookCardProps) {
   const [downloading, setDownloading] = useState(false);
@@ -116,24 +121,63 @@ export function BookCard({
 
       <div className="p-2.5 sm:p-3.5 flex-1 flex flex-col min-w-0">
         {/* Clean unboxed metadata kicker */}
-        <div className="flex items-center gap-1 text-[11px] text-[#78716C] dark:text-[#A8A29E] mb-1 truncate">
-          <span className="font-medium text-[#14532D] dark:text-[#4ADE80] truncate">{book.category}</span>
-          <span aria-hidden="true">·</span>
-          <span className="uppercase font-mono shrink-0">{book.fileType}</span>
-          {isOfflineSaved && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-medium text-[#14532D] dark:text-[#4ADE80] shrink-0">Offline</span>
-            </>
-          )}
+        <div className="flex items-center justify-between gap-1.5 text-[11px] text-[#78716C] dark:text-[#A8A29E] mb-1">
+          <div className="flex items-center gap-1 min-w-0 truncate">
+            <span className="font-medium text-[#14532D] dark:text-[#4ADE80] truncate">{book.category}</span>
+            <span aria-hidden="true">·</span>
+            <span className="uppercase font-mono shrink-0">{book.fileType}</span>
+            {isOfflineSaved && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-medium text-[#14532D] dark:text-[#4ADE80] shrink-0">Offline</span>
+              </>
+            )}
+          </div>
+          <span
+            title={`${Math.max(0, book.viewCount ?? 0).toLocaleString()} qof ayaa fiirisay`}
+            aria-label={`${Math.max(0, book.viewCount ?? 0)} qof ayaa fiirisay`}
+            className="inline-flex items-center gap-1 font-mono tabular-nums shrink-0 text-[#78716C] dark:text-[#A8A29E]"
+          >
+            <Eye className="w-3 h-3 shrink-0" />
+            <span>{formatBookViewCount(book.viewCount)}</span>
+          </span>
         </div>
 
         <h3 className="font-serif text-sm sm:text-base font-semibold text-[#1C1917] dark:text-[#F5F2EB] leading-snug line-clamp-2 mb-0.5">
           {book.title}
         </h3>
-        <p className="text-[11px] sm:text-xs font-medium text-[#57534E] dark:text-[#A8A29E] mb-2 truncate">
-          {book.author}
-        </p>
+        <div className="mb-2 min-w-0">
+          {creatorWriter && onSelectAuthor ? (
+            creatorWriter.name.trim().toLowerCase() === (book.author || '').trim().toLowerCase() ? (
+              <button
+                type="button"
+                onClick={() => onSelectAuthor(creatorWriter.handle)}
+                title={`Eeg bogga ${creatorWriter.name} (@${creatorWriter.handle})`}
+                className="text-[11px] sm:text-xs font-medium text-[#57534E] dark:text-[#A8A29E] hover:text-[#14532D] dark:hover:text-[#4ADE80] hover:underline truncate text-left block max-w-full"
+              >
+                {creatorWriter.name}
+              </button>
+            ) : (
+              <>
+                <p className="text-[11px] sm:text-xs font-medium text-[#57534E] dark:text-[#A8A29E] truncate">
+                  {book.author}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onSelectAuthor(creatorWriter.handle)}
+                  title={`Soo geliyay: ${creatorWriter.name} (@${creatorWriter.handle})`}
+                  className="text-[11px] font-medium text-[#14532D] dark:text-[#4ADE80] hover:underline truncate text-left block max-w-full mt-0.5"
+                >
+                  Soo geliyay: {creatorWriter.name}
+                </button>
+              </>
+            )
+          ) : (
+            <p className="text-[11px] sm:text-xs font-medium text-[#57534E] dark:text-[#A8A29E] truncate">
+              {book.author}
+            </p>
+          )}
+        </div>
 
         <p className="hidden sm:line-clamp-2 text-xs text-[#57534E] dark:text-[#D6D3CD] leading-relaxed mb-2.5">
           {book.description || 'Buug dijitaal ah oo ku jira kaydka maktabada.so.'}
@@ -193,8 +237,8 @@ export function BookCard({
                       }
                       title={
                         isOfflineSaved
-                          ? 'Ka saar kaydka Offline (localStorage)'
-                          : 'U kaydi akhris Offline (localStorage)'
+                          ? 'Ka saar kaydka Offline (IndexedDB)'
+                          : 'U kaydi akhris Offline (IndexedDB)'
                       }
                       className={`p-1.5 rounded-md border transition-colors shrink-0 disabled:opacity-60 ${
                         isOfflineSaved

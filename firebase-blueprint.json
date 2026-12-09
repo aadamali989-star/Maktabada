@@ -44,7 +44,7 @@
         },
         "favorites": {
           "type": "array",
-          "description": "Bounded list of book IDs favorited by the user (max 100)."
+          "description": "Bounded list of book IDs favorited by the user (max 1000)."
         },
         "dailyReadingGoalMinutes": {
           "type": "integer",
@@ -143,11 +143,11 @@
         "contentText": {
           "type": "string",
           "description": "Readable text body for the built-in online reader.",
-          "maxLength": 50000
+          "maxLength": 250000
         },
         "createdBy": {
           "type": "string",
-          "description": "UID of the admin who added the book.",
+          "description": "UID of the user or admin who uploaded the book.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
@@ -159,6 +159,16 @@
         "ratingCount": {
           "type": "integer",
           "description": "Total number of user star ratings submitted for this book."
+        },
+        "viewCount": {
+          "type": "integer",
+          "description": "Total number of reader views recorded for this book."
+        },
+        "writerId": {
+          "type": "string",
+          "description": "Optional linked WriterProfile document ID.",
+          "minLength": 0,
+          "maxLength": 128
         },
         "createdAt": {
           "type": "string",
@@ -368,11 +378,11 @@
         },
         "index": {
           "type": "integer",
-          "description": "Zero-based chunk order index (0 to 59)."
+          "description": "Zero-based chunk order index (0 to 299)."
         },
         "totalChunks": {
           "type": "integer",
-          "description": "Total number of chunks belonging to this book file (1 to 60)."
+          "description": "Total number of chunks belonging to this book file (1 to 300)."
         },
         "mimeType": {
           "type": "string",
@@ -384,7 +394,7 @@
           "type": "string",
           "description": "Base64-encoded binary slice of the book file.",
           "minLength": 1,
-          "maxLength": 600000
+          "maxLength": 760000
         },
         "published": {
           "type": "boolean",
@@ -392,7 +402,7 @@
         },
         "createdBy": {
           "type": "string",
-          "description": "UID of the admin who uploaded this file chunk.",
+          "description": "UID of the user or admin who uploaded this file chunk.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
@@ -487,6 +497,224 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "WriterProfile": {
+      "title": "WriterProfile",
+      "description": "Public writer/author profile showcase with banner, avatar, bio, follower stats, and verification.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Public display name of the writer.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "handle": {
+          "type": "string",
+          "description": "Unique lowercase handle without @ symbol.",
+          "minLength": 2,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "bio": {
+          "type": "string",
+          "description": "Short tagline or quote displayed under the handle.",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "about": {
+          "type": "string",
+          "description": "Long-form biography shown on the About tab.",
+          "minLength": 0,
+          "maxLength": 3000
+        },
+        "avatarUrl": {
+          "type": "string",
+          "description": "Circular avatar image URL or compact WebP data URL.",
+          "minLength": 0,
+          "maxLength": 120000
+        },
+        "bannerUrl": {
+          "type": "string",
+          "description": "Profile header banner image URL or compact WebP data URL.",
+          "minLength": 0,
+          "maxLength": 120000
+        },
+        "verified": {
+          "type": "boolean",
+          "description": "Whether the writer has a verified badge."
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase UID of the creator user permitted to edit this writer profile.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "followerCount": {
+          "type": "integer",
+          "description": "Total number of readers following this writer."
+        },
+        "followingCount": {
+          "type": "integer",
+          "description": "Display count of accounts followed by this writer."
+        },
+        "published": {
+          "type": "boolean",
+          "description": "Controls public visibility in the Writers directory."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of the creator user or admin who created the writer profile.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when the writer profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest writer profile update."
+        }
+      },
+      "required": [
+        "name",
+        "handle",
+        "bio",
+        "about",
+        "avatarUrl",
+        "bannerUrl",
+        "verified",
+        "ownerUid",
+        "followerCount",
+        "followingCount",
+        "published",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WriterFollower": {
+      "title": "WriterFollower",
+      "description": "Represents a signed-in user following a writer profile.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the follower user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "writerId": {
+          "type": "string",
+          "description": "ID of the followed writer profile.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when the follow started."
+        }
+      },
+      "required": ["userId", "writerId", "createdAt"]
+    },
+    "WriterPost": {
+      "title": "WriterPost",
+      "description": "Status update or short reflection published by a writer on their Post tab.",
+      "type": "object",
+      "properties": {
+        "writerId": {
+          "type": "string",
+          "description": "ID of the parent writer profile.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the writer posting the update.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "content": {
+          "type": "string",
+          "description": "Post text body.",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "mediaUrl": {
+          "type": "string",
+          "description": "Optional image URL or compressed base64 data URL attached to the writer post.",
+          "minLength": 0,
+          "maxLength": 120000
+        },
+        "likeCount": {
+          "type": "integer",
+          "description": "Total number of reader likes on this writer post."
+        },
+        "published": {
+          "type": "boolean",
+          "description": "Whether the post is visible to readers."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of the admin or writer owner who created the post.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when the post was published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest post update."
+        }
+      },
+      "required": ["writerId", "authorName", "content", "published", "createdBy", "createdAt", "updatedAt"]
+    },
+    "WriterPostLike": {
+      "title": "WriterPostLike",
+      "description": "Represents a signed-in user liking a writer post, synced atomically with likeCount.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the user who liked the post.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "writerId": {
+          "type": "string",
+          "description": "ID of the parent writer profile.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "postId": {
+          "type": "string",
+          "description": "ID of the liked post.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when the like was recorded."
+        }
+      },
+      "required": ["userId", "writerId", "postId", "createdAt"]
     }
   },
   "firestore": {
@@ -521,6 +749,22 @@
     "/announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/AdminAnnouncement" },
       "description": "Broadcast notifications sent by administrators for real-time, background, and offline-sync delivery."
+    },
+    "/writers/{writerId}": {
+      "schema": { "$ref": "#/entities/WriterProfile" },
+      "description": "Public writer profiles with cover banner, avatar, bio, about, and follower counts."
+    },
+    "/writers/{writerId}/followers/{userId}": {
+      "schema": { "$ref": "#/entities/WriterFollower" },
+      "description": "Signed-in users following a writer, synced atomically with followerCount."
+    },
+    "/writers/{writerId}/posts/{postId}": {
+      "schema": { "$ref": "#/entities/WriterPost" },
+      "description": "Posts and updates published on a writer profile."
+    },
+    "/writers/{writerId}/posts/{postId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/WriterPostLike" },
+      "description": "Per-user likes on writer posts, synced atomically with likeCount."
     }
   }
 }

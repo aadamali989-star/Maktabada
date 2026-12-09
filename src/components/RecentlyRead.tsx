@@ -1,5 +1,6 @@
-import { BookOpen, Clock } from 'lucide-react';
+import { BookOpen, Clock, Eye } from 'lucide-react';
 import type { Book, ReadingProgress } from '../types';
+import { formatBookViewCount } from '../services/libraryService';
 import { BookCover } from './BookCover';
 
 export interface RecentlyReadItem {
@@ -82,10 +83,19 @@ export function RecentlyRead({
 
               <div className="p-3 sm:p-3.5 flex-1 min-w-0 flex flex-col justify-between">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-[11px] text-[#78716C] dark:text-[#A8A29E] mb-0.5 truncate">
-                    <span className="font-medium text-[#14532D] dark:text-[#4ADE80] truncate">{book.category}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="uppercase font-mono">{book.fileType}</span>
+                  <div className="flex items-center justify-between gap-1.5 text-[11px] text-[#78716C] dark:text-[#A8A29E] mb-0.5">
+                    <div className="flex items-center gap-1.5 min-w-0 truncate">
+                      <span className="font-medium text-[#14532D] dark:text-[#4ADE80] truncate">{book.category}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="uppercase font-mono shrink-0">{book.fileType}</span>
+                    </div>
+                    <span
+                      title={`${Math.max(0, book.viewCount ?? 0).toLocaleString()} qof ayaa fiirisay`}
+                      className="inline-flex items-center gap-1 font-mono tabular-nums shrink-0"
+                    >
+                      <Eye className="w-3 h-3" />
+                      <span>{formatBookViewCount(book.viewCount)}</span>
+                    </span>
                   </div>
 
                   <h3 className="font-serif text-sm sm:text-base font-semibold text-[#1C1917] dark:text-[#F5F2EB] leading-snug line-clamp-1">

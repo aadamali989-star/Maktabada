@@ -24,8 +24,8 @@ function loadFirebaseConfig() {
 const firebaseConfig = loadFirebaseConfig();
 const encoder = new TextEncoder();
 const BOOTSTRAPPED_ADMIN_EMAIL = 'aadamali989@gmail.com';
-const MAX_COVER_BYTES = 10 * 1024 * 1024;
-const MAX_R2_PRESIGN_BOOK_BYTES = 100 * 1024 * 1024;
+const MAX_COVER_BYTES = 15 * 1024 * 1024;
+const MAX_R2_PRESIGN_BOOK_BYTES = 1024 * 1024 * 1024;
 const MAX_R2_PROXY_BOOK_BYTES = 5 * 1024 * 1024;
 
 const ALLOWED_CONTENT_TYPES = new Set([
@@ -481,7 +481,7 @@ export default async function handler(req) {
         hasPublicUrl: false,
         publicUrl: '',
         canPresign: false,
-        maxDirectMb: 100,
+        maxDirectMb: 1024,
       });
     }
 
@@ -492,7 +492,7 @@ export default async function handler(req) {
       hasPublicUrl: Boolean(creds.publicUrl),
       publicUrl: creds.publicUrl,
       canPresign: true,
-      maxDirectMb: 100,
+      maxDirectMb: 1024,
     });
   }
 

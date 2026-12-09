@@ -5,18 +5,24 @@ import {
   type OfflineBookRecord,
   type ReadingProgress,
 } from '../types';
+import { requestPersistentBrowserStorage } from '../firebase';
 import { isMaktabadaCloudFileUrl, isStarterBook, resolveBookFileUrl } from './libraryService';
 import { normalizeGitHubAssetUrl } from './githubHostService';
 
 const OFFLINE_BOOKS_STORAGE_KEY = 'maktabada_offline_books_v1';
+const LEGACY_CACHED_BOOKS_STORAGE_KEY = 'maktabada_cached_books_v1';
 const OFFLINE_PROGRESS_STORAGE_PREFIX = 'maktabada_offline_progress_';
 const MAX_INLINE_FILE_BYTES = 900 * 1024; // Fallback cap only when IndexedDB is unavailable
-const MAX_INDEXEDDB_FILE_BYTES = 100 * 1024 * 1024; // Up to 100 MB per book in IndexedDB
 const OFFLINE_DB_NAME = 'maktabada_offline_db_v1';
+const OFFLINE_DB_VERSION = 2;
 const OFFLINE_FILES_STORE = 'bookFiles';
+const OFFLINE_META_STORE = 'booksMeta';
+const CATALOG_CACHE_STORE = 'catalogCache';
+const CATALOG_BOOKS_KEY = 'catalog_books_v2';
 
 const offlineBlobUrlCache = new Map<string, string>();
 let offlineDbPromise: Promise<IDBDatabase | null> | null = null;
+let inMemoryOfflineBooks: Record<string, OfflineBookRecord> | null = null;
 
 function openOfflineDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -24,11 +30,17 @@ function openOfflineDb(): Promise<IDBDatabase | null> {
 
   offlineDbPromise = new Promise<IDBDatabase | null>((resolve) => {
     try {
-      const request = indexedDB.open(OFFLINE_DB_NAME, 1);
+      const request = indexedDB.open(OFFLINE_DB_NAME, OFFLINE_DB_VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
         if (!db.objectStoreNames.contains(OFFLINE_FILES_STORE)) {
           db.createObjectStore(OFFLINE_FILES_STORE);
+        }
+        if (!db.objectStoreNames.contains(OFFLINE_META_STORE)) {
+          db.createObjectStore(OFFLINE_META_STORE);
+        }
+        if (!db.objectStoreNames.contains(CATALOG_CACHE_STORE)) {
+          db.createObjectStore(CATALOG_CACHE_STORE);
         }
       };
       request.onsuccess = () => resolve(request.result);
@@ -57,9 +69,11 @@ function revokeOfflineBlobUrl(bookId: string): void {
 }
 
 export async function saveOfflineBookBlob(bookId: string, blob: Blob): Promise<boolean> {
-  if (!blob || blob.size <= 0 || blob.size > MAX_INDEXEDDB_FILE_BYTES) return false;
+  if (!blob || blob.size <= 0) return false;
   const db = await openOfflineDb();
   if (!db) return false;
+
+  void requestPersistentBrowserStorage();
 
   return new Promise<boolean>((resolve) => {
     try {
@@ -164,10 +178,29 @@ export function formatOfflineBytes(bytes: number): string {
   const kb = bytes / 1024;
   if (kb < 1024) return `${Math.max(1, Math.round(kb))} KB`;
   const mb = kb / 1024;
-  return `${mb.toFixed(1)} MB`;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
 }
 
-export function readOfflineBooksMap(): Record<string, OfflineBookRecord> {
+function parseOfflineRecordEntry(
+  bookId: string,
+  entry: unknown
+): OfflineBookRecord | null {
+  if (!entry || typeof entry !== 'object') return null;
+  const rec = entry as Partial<OfflineBookRecord>;
+  if (!rec.book || typeof rec.book !== 'object' || typeof rec.book.id !== 'string') {
+    return null;
+  }
+  if (isStarterBook(rec.book)) return null;
+  return {
+    book: rec.book,
+    savedAt: typeof rec.savedAt === 'number' ? rec.savedAt : Date.now(),
+    sizeBytes: typeof rec.sizeBytes === 'number' ? rec.sizeBytes : 0,
+  };
+}
+
+function readLegacyLocalStorageOfflineBooks(): Record<string, OfflineBookRecord> {
   try {
     const raw = window.localStorage.getItem(OFFLINE_BOOKS_STORAGE_KEY);
     if (!raw) return {};
@@ -176,17 +209,10 @@ export function readOfflineBooksMap(): Record<string, OfflineBookRecord> {
 
     const result: Record<string, OfflineBookRecord> = {};
     for (const [bookId, entry] of Object.entries(parsed)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const rec = entry as Partial<OfflineBookRecord>;
-      if (!rec.book || typeof rec.book !== 'object' || typeof rec.book.id !== 'string') {
-        continue;
+      const valid = parseOfflineRecordEntry(bookId, entry);
+      if (valid) {
+        result[bookId] = valid;
       }
-      if (!rec.book.allowDownload || isStarterBook(rec.book)) continue;
-      result[bookId] = {
-        book: rec.book,
-        savedAt: typeof rec.savedAt === 'number' ? rec.savedAt : Date.now(),
-        sizeBytes: typeof rec.sizeBytes === 'number' ? rec.sizeBytes : 0,
-      };
     }
     return result;
   } catch {
@@ -194,7 +220,50 @@ export function readOfflineBooksMap(): Record<string, OfflineBookRecord> {
   }
 }
 
-function writeOfflineBooksMap(map: Record<string, OfflineBookRecord>): void {
+async function putOfflineMetaRecordInIdb(record: OfflineBookRecord): Promise<boolean> {
+  const db = await openOfflineDb();
+  if (!db) return false;
+  return new Promise<boolean>((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_META_STORE, 'readwrite');
+      tx.objectStore(OFFLINE_META_STORE).put(record, record.book.id);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function readAllOfflineMetaFromIdb(): Promise<Record<string, OfflineBookRecord> | null> {
+  const db = await openOfflineDb();
+  if (!db) return null;
+  return new Promise<Record<string, OfflineBookRecord> | null>((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_META_STORE, 'readonly');
+      const store = tx.objectStore(OFFLINE_META_STORE);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const items = Array.isArray(req.result) ? req.result : [];
+        const map: Record<string, OfflineBookRecord> = {};
+        for (const item of items) {
+          const id = (item as Partial<OfflineBookRecord>)?.book?.id;
+          if (typeof id === 'string') {
+            const parsed = parseOfflineRecordEntry(id, item);
+            if (parsed) map[id] = parsed;
+          }
+        }
+        resolve(map);
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function writeLegacyLocalStorageFallback(map: Record<string, OfflineBookRecord>): void {
   try {
     window.localStorage.setItem(OFFLINE_BOOKS_STORAGE_KEY, JSON.stringify(map));
   } catch (err) {
@@ -205,10 +274,175 @@ function writeOfflineBooksMap(map: Record<string, OfflineBookRecord>): void {
         err.code === 22);
     if (isQuotaError) {
       throw new Error(
-        'Kaydka localStorage waa buuxsamay. Fadlan ka saar buugagga qaar kaydka Offline si aad mid cusub u kaydiso.'
+        'Kaydka browser-ka gaarka ah (Private Mode) waa buuxsamay. Fadlan fur browser caadi ah si IndexedDB kayd weyn ugu shaqeeyo.'
       );
     }
-    throw new Error('Kaydinta localStorage way fashilantay. Hubi in browser-ku oggol yahay kaydinta.');
+    throw new Error('Kaydinta way fashilantay. Hubi in browser-ku oggol yahay kaydinta.');
+  }
+}
+
+export function readOfflineBooksMap(): Record<string, OfflineBookRecord> {
+  if (inMemoryOfflineBooks) {
+    return inMemoryOfflineBooks;
+  }
+  const legacy = readLegacyLocalStorageOfflineBooks();
+  inMemoryOfflineBooks = legacy;
+  return legacy;
+}
+
+export async function hydrateOfflineBooksMap(): Promise<Record<string, OfflineBookRecord>> {
+  const legacy = readLegacyLocalStorageOfflineBooks();
+  const idbMap = await readAllOfflineMetaFromIdb();
+  if (idbMap === null) {
+    inMemoryOfflineBooks = legacy;
+    return legacy;
+  }
+
+  const merged: Record<string, OfflineBookRecord> = { ...idbMap };
+  const legacyEntries = Object.entries(legacy);
+
+  if (legacyEntries.length > 0) {
+    let migratedAll = true;
+    for (const [bookId, rec] of legacyEntries) {
+      const existing = merged[bookId];
+      if (!existing || rec.savedAt > existing.savedAt) {
+        merged[bookId] = rec;
+        const ok = await putOfflineMetaRecordInIdb(rec);
+        if (!ok) migratedAll = false;
+      }
+    }
+    if (migratedAll) {
+      try {
+        // Free the 5 MB localStorage budget so accounts/settings never hit quota limits
+        window.localStorage.removeItem(OFFLINE_BOOKS_STORAGE_KEY);
+      } catch {
+        // Ignore removal error
+      }
+    }
+  }
+
+  inMemoryOfflineBooks = merged;
+  return merged;
+}
+
+export function readLegacyCachedCatalogBooks(): Book[] {
+  try {
+    const raw = window.localStorage.getItem(LEGACY_CACHED_BOOKS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (b): b is Book =>
+        Boolean(b && typeof b === 'object' && typeof (b as Book).id === 'string' && !isStarterBook(b as Book))
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function hydrateCachedCatalogBooks(): Promise<Book[]> {
+  const legacy = readLegacyCachedCatalogBooks();
+  const db = await openOfflineDb();
+  if (!db) return legacy;
+
+  const idbBooks = await new Promise<Book[] | null>((resolve) => {
+    try {
+      const tx = db.transaction(CATALOG_CACHE_STORE, 'readonly');
+      const req = tx.objectStore(CATALOG_CACHE_STORE).get(CATALOG_BOOKS_KEY);
+      req.onsuccess = () => {
+        const val = req.result;
+        if (!Array.isArray(val)) {
+          resolve(null);
+          return;
+        }
+        resolve(
+          val.filter(
+            (b): b is Book =>
+              Boolean(b && typeof b === 'object' && typeof (b as Book).id === 'string' && !isStarterBook(b as Book))
+          )
+        );
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+
+  if (idbBooks && idbBooks.length > 0) {
+    if (legacy.length > 0) {
+      try {
+        window.localStorage.removeItem(LEGACY_CACHED_BOOKS_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+    }
+    return idbBooks;
+  }
+
+  if (legacy.length > 0) {
+    await persistCachedCatalogBooks(legacy);
+  }
+  return legacy;
+}
+
+export async function persistCachedCatalogBooks(items: Book[]): Promise<void> {
+  const cleanBooks: Book[] = items
+    .filter((b) => !isStarterBook(b))
+    .map((b) => ({
+      id: b.id,
+      title: b.title,
+      author: b.author,
+      category: b.category,
+      description: b.description || '',
+      coverUrl: b.coverUrl || '',
+      fileUrl: b.fileUrl || '',
+      fileName: b.fileName || '',
+      fileType: b.fileType,
+      allowDownload: Boolean(b.allowDownload),
+      published: Boolean(b.published),
+      contentText: b.contentText || '',
+      createdBy: b.createdBy || '',
+      ratingSum: b.ratingSum ?? 0,
+      ratingCount: b.ratingCount ?? 0,
+      createdAt: normalizeTimestamp(b.createdAt),
+      updatedAt: normalizeTimestamp(b.updatedAt),
+    }));
+
+  const db = await openOfflineDb();
+  if (db) {
+    const savedInIdb = await new Promise<boolean>((resolve) => {
+      try {
+        const tx = db.transaction(CATALOG_CACHE_STORE, 'readwrite');
+        tx.objectStore(CATALOG_CACHE_STORE).put(cleanBooks, CATALOG_BOOKS_KEY);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+
+    if (savedInIdb) {
+      try {
+        // Remove heavy catalog data from localStorage now that it is stored in IndexedDB
+        window.localStorage.removeItem(LEGACY_CACHED_BOOKS_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+  }
+
+  // Lightweight fallback only when IndexedDB is blocked
+  try {
+    const compact = cleanBooks.slice(0, 60).map((b) => ({
+      ...b,
+      coverUrl: b.coverUrl && b.coverUrl.length <= 32000 ? b.coverUrl : '',
+      contentText: b.contentText ? b.contentText.slice(0, 1200) : '',
+    }));
+    window.localStorage.setItem(LEGACY_CACHED_BOOKS_STORAGE_KEY, JSON.stringify(compact));
+  } catch {
+    // Ignore storage quota restrictions
   }
 }
 
@@ -233,6 +467,8 @@ export async function saveBookForOffline(
   if (!book.allowDownload) {
     throw new Error('Buuggan waa Akhris Kaliya; looma oggola kaydinta Offline.');
   }
+
+  void requestPersistentBrowserStorage();
 
   let contentText = book.contentText || '';
   let fileUrl = book.fileUrl || '';
@@ -304,13 +540,17 @@ export async function saveBookForOffline(
   draftRecord.sizeBytes =
     getUtf8ByteLength(JSON.stringify(draftRecord)) + storedBlobBytes;
 
-  const current = readOfflineBooksMap();
+  const current = { ...readOfflineBooksMap() };
   const nextMap: Record<string, OfflineBookRecord> = {
     ...current,
     [book.id]: draftRecord,
   };
 
-  writeOfflineBooksMap(nextMap);
+  const savedInIdb = await putOfflineMetaRecordInIdb(draftRecord);
+  if (!savedInIdb) {
+    writeLegacyLocalStorageFallback(nextMap);
+  }
+  inMemoryOfflineBooks = nextMap;
   return nextMap;
 }
 
@@ -318,16 +558,48 @@ export function removeBookFromOffline(
   bookId: string
 ): Record<string, OfflineBookRecord> {
   deleteOfflineBookBlob(bookId);
+  void openOfflineDb().then((db) => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(OFFLINE_META_STORE, 'readwrite');
+      tx.objectStore(OFFLINE_META_STORE).delete(bookId);
+    } catch {
+      // Best-effort cleanup
+    }
+  });
+
   const current = readOfflineBooksMap();
   if (!(bookId in current)) return current;
   const nextMap = { ...current };
   delete nextMap[bookId];
-  writeOfflineBooksMap(nextMap);
+  inMemoryOfflineBooks = nextMap;
+
+  try {
+    if (window.localStorage.getItem(OFFLINE_BOOKS_STORAGE_KEY) !== null) {
+      if (Object.keys(nextMap).length === 0) {
+        window.localStorage.removeItem(OFFLINE_BOOKS_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(OFFLINE_BOOKS_STORAGE_KEY, JSON.stringify(nextMap));
+      }
+    }
+  } catch {
+    // Ignore localStorage cleanup error
+  }
   return nextMap;
 }
 
 export function clearAllOfflineBooks(): Record<string, OfflineBookRecord> {
   clearAllOfflineBookBlobs();
+  inMemoryOfflineBooks = {};
+  void openOfflineDb().then((db) => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(OFFLINE_META_STORE, 'readwrite');
+      tx.objectStore(OFFLINE_META_STORE).clear();
+    } catch {
+      // Best-effort cleanup
+    }
+  });
   try {
     window.localStorage.removeItem(OFFLINE_BOOKS_STORAGE_KEY);
   } catch {
@@ -536,3 +808,145 @@ export function writeCachedUserRatings(
   }
 }
 
+export interface BookBookmark {
+  id: string;
+  bookId: string;
+  title: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  page: number;
+  percentage: number;
+  createdAt: number;
+}
+
+const BOOKMARKS_STORAGE_PREFIX = 'maktabada_bookmarks_v1_';
+
+function readAllBookmarksMap(uid: string | undefined): Record<string, BookBookmark[]> {
+  try {
+    const raw = window.localStorage.getItem(`${BOOKMARKS_STORAGE_PREFIX}${uid || 'guest'}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const cleaned: Record<string, BookBookmark[]> = {};
+    for (const [bId, list] of Object.entries(parsed)) {
+      if (!Array.isArray(list)) continue;
+      cleaned[bId] = list.filter(
+        (item): item is BookBookmark =>
+          Boolean(
+            item &&
+              typeof item === 'object' &&
+              typeof (item as BookBookmark).id === 'string' &&
+              typeof (item as BookBookmark).bookId === 'string'
+          )
+      );
+    }
+    return cleaned;
+  } catch {
+    return {};
+  }
+}
+
+function writeAllBookmarksMap(
+  uid: string | undefined,
+  map: Record<string, BookBookmark[]>
+): void {
+  try {
+    window.localStorage.setItem(`${BOOKMARKS_STORAGE_PREFIX}${uid || 'guest'}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function readBookBookmarks(uid: string | undefined, bookId: string): BookBookmark[] {
+  const map = readAllBookmarksMap(uid);
+  return [...(map[bookId] || [])].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function addOrToggleBookBookmark(
+  uid: string | undefined,
+  entry: Omit<BookBookmark, 'id' | 'createdAt'>
+): { bookmarks: BookBookmark[]; added: boolean } {
+  const map = readAllBookmarksMap(uid);
+  const existingList = [...(map[entry.bookId] || [])];
+  const matchIdx = existingList.findIndex(
+    (b) => b.page === entry.page && b.chapterIndex === entry.chapterIndex
+  );
+
+  if (matchIdx >= 0) {
+    existingList.splice(matchIdx, 1);
+    map[entry.bookId] = existingList;
+    writeAllBookmarksMap(uid, map);
+    return { bookmarks: existingList, added: false };
+  }
+
+  const nextItem: BookBookmark = {
+    ...entry,
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: Date.now(),
+  };
+  const updated = [nextItem, ...existingList].slice(0, 30);
+  map[entry.bookId] = updated;
+  writeAllBookmarksMap(uid, map);
+  return { bookmarks: updated, added: true };
+}
+
+export function removeBookBookmark(
+  uid: string | undefined,
+  bookId: string,
+  bookmarkId: string
+): BookBookmark[] {
+  const map = readAllBookmarksMap(uid);
+  const nextList = (map[bookId] || []).filter((b) => b.id !== bookmarkId);
+  map[bookId] = nextList;
+  writeAllBookmarksMap(uid, map);
+  return nextList;
+}
+
+const SYNCED_IDS_CACHE_PREFIX = 'maktabada_synced_ids_v1_';
+const SYNCED_IDS_TTL_MS = 12 * 60 * 60 * 1000;
+
+export function readSyncedIdsMeta(
+  namespace: 'ratings' | 'follows',
+  uid: string | undefined
+): Set<string> {
+  if (!uid || typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(`${SYNCED_IDS_CACHE_PREFIX}${namespace}_${uid}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as { updatedAt?: number; ids?: unknown };
+    if (
+      !parsed ||
+      typeof parsed.updatedAt !== 'number' ||
+      Date.now() - parsed.updatedAt > SYNCED_IDS_TTL_MS ||
+      !Array.isArray(parsed.ids)
+    ) {
+      return new Set();
+    }
+    return new Set(parsed.ids.filter((id): id is string => typeof id === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
+export function markSyncedIdsMeta(
+  namespace: 'ratings' | 'follows',
+  uid: string | undefined,
+  ids: Iterable<string>
+): void {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    const existing = readSyncedIdsMeta(namespace, uid);
+    for (const id of ids) {
+      if (typeof id === 'string' && id) existing.add(id);
+    }
+    window.localStorage.setItem(
+      `${SYNCED_IDS_CACHE_PREFIX}${namespace}_${uid}`,
+      JSON.stringify({
+        updatedAt: Date.now(),
+        ids: Array.from(existing).slice(0, 500),
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}

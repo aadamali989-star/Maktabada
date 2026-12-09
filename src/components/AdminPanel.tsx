@@ -1,9 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
+  BadgeCheck,
   BookOpen,
+  Cloud,
+  Database,
   Download,
   Eye,
   EyeOff,
+  Feather,
+  HardDrive,
   Lock,
   Megaphone,
   MessageSquare,
@@ -11,38 +16,58 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Star,
   Trash2,
+  Upload,
   Users,
 } from 'lucide-react';
 import {
+  buildCatalogBackupPayload,
   deleteBookComment,
   deleteBookRecord,
   extractErrorMessage,
   fetchAllCommentsForAdmin,
+  importBooksCatalogBackup,
   subscribeUsersAndPresence,
   toggleBookDownloadable,
   toggleBookPublished,
   toggleCommentPublished,
   type AdminCommentItem,
 } from '../services/libraryService';
-import type { AdminAnnouncement, Book } from '../types';
+import {
+  deleteWriterProfile,
+  formatCompactWriterStat,
+  matchWriterBooks,
+} from '../services/writerService';
+import {
+  getDeviceStorageEstimate,
+  requestPersistentBrowserStorage,
+  type DeviceStorageEstimate,
+} from '../firebase';
+import { formatOfflineBytes } from '../services/offlineStorage';
+import { fetchGitHubHostStatus, type GitHubUploadStatus } from '../services/githubHostService';
+import { fetchR2StorageStatus, type R2StorageStatus } from '../services/r2StorageService';
+import type { AdminAnnouncement, Book, WriterProfile } from '../types';
 import { AdminBookEditModal } from './AdminBookEditModal';
 import { AdminNotificationsPanel } from './AdminNotificationsPanel';
 import { AdminUploadPanel } from './AdminUploadPanel';
 import { AdminUsersPanel, type AdminUserWithPresence } from './AdminUsersPanel';
 import { BookCover } from './BookCover';
 
-type AdminTab = 'books' | 'upload' | 'notifications' | 'users' | 'comments';
+type AdminTab = 'books' | 'writers' | 'upload' | 'notifications' | 'users' | 'comments' | 'storage';
 
 interface AdminPanelProps {
   adminUid: string;
   adminName: string;
   books: Book[];
+  writers?: WriterProfile[];
   announcements: AdminAnnouncement[];
   firestoreBooksCount: number;
   existingCategories: string[];
   onOpenBook: (book: Book, tab?: 'read' | 'comments') => void;
+  onOpenWriterEditor?: (writer: WriterProfile | null, prefillName?: string) => void;
+  onSelectWriter?: (handleOrId: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -73,10 +98,13 @@ export function AdminPanel({
   adminUid,
   adminName,
   books,
+  writers = [],
   announcements,
   firestoreBooksCount,
   existingCategories,
   onOpenBook,
+  onOpenWriterEditor,
+  onSelectWriter,
   onNotify,
 }: AdminPanelProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('books');
@@ -92,6 +120,11 @@ export function AdminPanel({
   const [confirmDeleteBookId, setConfirmDeleteBookId] = useState<string | null>(null);
   const [busyBookId, setBusyBookId] = useState<string | null>(null);
 
+  // Writers management state
+  const [writerSearch, setWriterSearch] = useState('');
+  const [confirmDeleteWriterId, setConfirmDeleteWriterId] = useState<string | null>(null);
+  const [busyWriterId, setBusyWriterId] = useState<string | null>(null);
+
   // Comments moderation state
   const [comments, setComments] = useState<AdminCommentItem[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -100,6 +133,30 @@ export function AdminPanel({
   const [commentFilter, setCommentFilter] = useState<'all' | 'published' | 'hidden'>('all');
   const [busyCommentId, setBusyCommentId] = useState<string | null>(null);
   const [confirmDeleteCommentKey, setConfirmDeleteCommentKey] = useState<string | null>(null);
+
+  // Storage & Backup state
+  const [storageEstimate, setStorageEstimate] = useState<DeviceStorageEstimate | null>(null);
+  const [r2Status, setR2Status] = useState<R2StorageStatus | null>(null);
+  const [ghStatus, setGhStatus] = useState<GitHubUploadStatus | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshStorageStatus = async () => {
+    const [est, r2, gh] = await Promise.all([
+      getDeviceStorageEstimate(),
+      fetchR2StorageStatus(),
+      fetchGitHubHostStatus(),
+    ]);
+    setStorageEstimate(est);
+    setR2Status(r2);
+    setGhStatus(gh);
+  };
+
+  useEffect(() => {
+    if (activeTab === 'storage') {
+      void refreshStorageStatus();
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     const unsub = subscribeUsersAndPresence(
@@ -140,18 +197,23 @@ export function AdminPanel({
   const onlineUsersCount = users.filter((u) => u.presence.online).length;
   const adminUsersCount = users.filter((u) => u.role === 'admin').length;
 
-  const { totalRatingsCount, averageLibraryRating } = useMemo(() => {
+  const { totalRatingsCount, averageLibraryRating, totalViewsCount } = useMemo(() => {
     let sum = 0;
     let count = 0;
+    let views = 0;
     for (const b of books) {
       if (typeof b.ratingSum === 'number' && typeof b.ratingCount === 'number' && b.ratingCount > 0) {
         sum += b.ratingSum;
         count += b.ratingCount;
       }
+      if (typeof b.viewCount === 'number' && b.viewCount > 0) {
+        views += b.viewCount;
+      }
     }
     return {
       totalRatingsCount: count,
       averageLibraryRating: count > 0 ? sum / count : 0,
+      totalViewsCount: views,
     };
   }, [books]);
 
@@ -186,6 +248,30 @@ export function AdminPanel({
       );
     });
   }, [comments, commentSearch, commentFilter]);
+
+  const filteredWriters = useMemo(() => {
+    const q = writerSearch.trim().toLowerCase();
+    if (!q) return writers;
+    return writers.filter(
+      (w) =>
+        w.name.toLowerCase().includes(q) ||
+        w.handle.toLowerCase().includes(q) ||
+        w.bio.toLowerCase().includes(q)
+    );
+  }, [writers, writerSearch]);
+
+  const handleDeleteWriter = async (writer: WriterProfile) => {
+    setBusyWriterId(writer.id);
+    try {
+      await deleteWriterProfile(writer.id);
+      setConfirmDeleteWriterId(null);
+      onNotify(`Qoraaga "${writer.name}" waa la tirtiray.`);
+    } catch (err) {
+      onNotify(`Qoraaga lama tirtiri karin: ${extractErrorMessage(err)}`);
+    } finally {
+      setBusyWriterId(null);
+    }
+  };
 
   const handleTogglePublished = async (book: Book) => {
     setBusyBookId(book.id);
@@ -262,6 +348,55 @@ export function AdminPanel({
     }
   };
 
+  const handleRequestPersistStorage = async () => {
+    const granted = await requestPersistentBrowserStorage();
+    await refreshStorageStatus();
+    onNotify(
+      granted
+        ? 'Kaydka joogtada ah ee qalabka (Persistent Storage) waa la xoojiyay.'
+        : 'Browser-ku wuu sii wadayaa kaydka caadiga ah ee IndexedDB.'
+    );
+  };
+
+  const handleExportCatalogBackup = () => {
+    const payload = buildCatalogBackupPayload(books);
+    const json = JSON.stringify(payload, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `maktabada-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    onNotify(`Backup leh ${payload.books.length} buug waa la soo dejiyay.`);
+  };
+
+  const handleImportCatalogBackup = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setBackupBusy(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const { importedCount, skippedCount } = await importBooksCatalogBackup({
+        payload: parsed,
+        adminUid,
+        existingBooks: books,
+      });
+      onNotify(
+        `Soo celintu way dhammaatay: ${importedCount} buug oo cusub ayaa la soo geliyay (${skippedCount} horay u jiray waa la dhaafay).`
+      );
+    } catch (err) {
+      onNotify(`Soo celinta Backup-ka way fashilantay: ${extractErrorMessage(err)}`);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
   return (
     <section className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
       {/* Header Row */}
@@ -306,7 +441,7 @@ export function AdminPanel({
             {books.length}
           </p>
           <p className="text-xs text-[#57534E] dark:text-[#A8A29E] mt-1 font-mono tabular-nums">
-            {publishedBooksCount} daabacan · {hiddenBooksCount} qarsoon
+            {publishedBooksCount} daabacan · {hiddenBooksCount} qarsoon · {totalViewsCount.toLocaleString()} fiirin
           </p>
         </div>
 
@@ -349,6 +484,7 @@ export function AdminPanel({
       >
         {[
           { id: 'books' as const, label: `Buugagga (${books.length})`, icon: BookOpen },
+          { id: 'writers' as const, label: `Qorayaasha (${writers.length})`, icon: Feather },
           { id: 'upload' as const, label: 'Geli Buug', icon: Plus },
           {
             id: 'notifications' as const,
@@ -357,6 +493,7 @@ export function AdminPanel({
           },
           { id: 'users' as const, label: `Isticmaalayaasha (${users.length})`, icon: Users },
           { id: 'comments' as const, label: `Faallooyinka (${comments.length})`, icon: MessageSquare },
+          { id: 'storage' as const, label: 'Keydka & Backup', icon: Database },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -450,6 +587,7 @@ export function AdminPanel({
                       <th className="py-3 px-4">Buugga</th>
                       <th className="py-3 px-4">Qaybta / Nooca</th>
                       <th className="py-3 px-4">Qiimaynta</th>
+                      <th className="py-3 px-4">Fiirinta</th>
                       <th className="py-3 px-4">Daabacaadda</th>
                       <th className="py-3 px-4">Soo Dejinta</th>
                       <th className="py-3 px-4 text-right">Ficillada</th>
@@ -511,6 +649,13 @@ export function AdminPanel({
                             ) : (
                               <span className="text-[#78716C] dark:text-[#A8A29E]">—</span>
                             )}
+                          </td>
+
+                          <td className="py-3 px-4 whitespace-nowrap text-xs font-mono tabular-nums text-[#1C1917] dark:text-[#F5F2EB]">
+                            <span className="inline-flex items-center gap-1 text-[#57534E] dark:text-[#D6D3CD]">
+                              <Eye className="w-3.5 h-3.5 text-[#14532D] dark:text-[#4ADE80]" />
+                              {Math.max(0, book.viewCount ?? 0).toLocaleString()}
+                            </span>
                           </td>
 
                           <td className="py-3 px-4 whitespace-nowrap">
@@ -613,7 +758,194 @@ export function AdminPanel({
         </div>
       )}
 
-      {/* Tab 2: Upload New Book */}
+      {/* Tab 2: Writers Management */}
+      {activeTab === 'writers' && (
+        <div>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+            <div className="relative w-full sm:w-80">
+              <Search className="w-3.5 h-3.5 text-[#78716C] dark:text-[#A8A29E] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={writerSearch}
+                onChange={(e) => setWriterSearch(e.target.value)}
+                placeholder="Raadi qoraa, @handle, ama bio..."
+                aria-label="Raadi qorayaasha admin-ka"
+                className="w-full pl-9 pr-3 py-2 bg-white dark:bg-[#1C1B19] border border-[#D6CEBE] dark:border-[#383531] rounded-lg text-xs text-[#1C1917] dark:text-[#F5F2EB] placeholder:text-[#A8A29E] dark:placeholder:text-[#78716C] focus:outline-none focus:ring-2 focus:ring-[#14532D]/30 focus:border-[#14532D]"
+              />
+            </div>
+
+            {onOpenWriterEditor && (
+              <button
+                type="button"
+                onClick={() => onOpenWriterEditor(null)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#14532D] dark:bg-[#15803D] text-white rounded-lg hover:bg-[#0F3F22] dark:hover:bg-[#166534] transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Ku Dar Qoraa</span>
+              </button>
+            )}
+          </div>
+
+          <div className="bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] rounded-xl overflow-hidden">
+            {filteredWriters.length === 0 ? (
+              <div className="p-10 text-center">
+                <Feather className="w-7 h-7 mx-auto mb-2 text-[#78716C] dark:text-[#A8A29E]" />
+                <p className="text-sm font-medium text-[#1C1917] dark:text-[#F5F2EB]">
+                  {writers.length === 0
+                    ? 'Weli wax qoraa ah lama diiwaangelin.'
+                    : 'Wax qoraa ah oo u dhigma raadintaada lama helin.'}
+                </p>
+                {onOpenWriterEditor && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenWriterEditor(null)}
+                    className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#14532D] dark:bg-[#15803D] text-white rounded-lg"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Abuur Qoraa Cusub</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#E5E0D5] dark:border-[#2E2C29] bg-[#F8F6F1] dark:bg-[#161514] text-xs font-medium text-[#57534E] dark:text-[#A8A29E]">
+                      <th className="py-3 px-4">Qoraaga</th>
+                      <th className="py-3 px-4">Buugagga</th>
+                      <th className="py-3 px-4">Followers</th>
+                      <th className="py-3 px-4">Xaaladda</th>
+                      <th className="py-3 px-4 text-right">Ficillada</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EFECE5] dark:divide-[#2E2C29] text-sm">
+                    {filteredWriters.map((writer) => {
+                      const matchedCount = matchWriterBooks(writer, books).length;
+                      const confirming = confirmDeleteWriterId === writer.id;
+                      const isBusy = busyWriterId === writer.id;
+
+                      return (
+                        <tr
+                          key={writer.id}
+                          className="hover:bg-[#F8F6F1]/60 dark:hover:bg-[#242320] transition-colors"
+                        >
+                          <td className="py-3 px-4 min-w-[240px]">
+                            <div className="flex items-center gap-3">
+                              <div className="w-10 h-10 rounded-full overflow-hidden bg-[#EFECE5] dark:bg-[#292724] flex items-center justify-center shrink-0">
+                                {writer.avatarUrl ? (
+                                  <img
+                                    src={writer.avatarUrl}
+                                    alt={writer.name}
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <span className="font-serif text-sm font-semibold text-[#14532D] dark:text-[#4ADE80]">
+                                    {writer.name.slice(0, 1).toUpperCase()}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1">
+                                  <span className="font-serif font-semibold text-[#1C1917] dark:text-[#F5F2EB] truncate max-w-[180px]">
+                                    {writer.name}
+                                  </span>
+                                  {writer.verified && (
+                                    <BadgeCheck className="w-3.5 h-3.5 text-[#D97706] dark:text-[#FBBF24] shrink-0" />
+                                  )}
+                                </div>
+                                <p className="text-xs font-mono text-[#78716C] dark:text-[#A8A29E] truncate">
+                                  @{writer.handle}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-4 whitespace-nowrap text-xs font-mono tabular-nums text-[#57534E] dark:text-[#D6D3CD]">
+                            {matchedCount} Buug
+                          </td>
+
+                          <td className="py-3 px-4 whitespace-nowrap text-xs font-mono tabular-nums text-[#57534E] dark:text-[#D6D3CD]">
+                            {formatCompactWriterStat(writer.followerCount)} Followers
+                          </td>
+
+                          <td className="py-3 px-4 whitespace-nowrap text-xs font-medium">
+                            {writer.published ? (
+                              <span className="inline-flex items-center gap-1 text-[#14532D] dark:text-[#4ADE80]">
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Daabacan</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[#92400E] dark:text-[#FBBF24]">
+                                <EyeOff className="w-3.5 h-3.5" />
+                                <span>Qarsoon</span>
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            {confirming ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleDeleteWriter(writer)}
+                                  className="px-2.5 py-1 text-xs font-medium bg-[#991B1B] text-white rounded-md hover:bg-[#7F1D1D]"
+                                >
+                                  Tirtir
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteWriterId(null)}
+                                  className="px-2 py-1 text-xs text-[#57534E] dark:text-[#A8A29E]"
+                                >
+                                  Jooji
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5">
+                                {onSelectWriter && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectWriter(writer.handle)}
+                                    className="px-2.5 py-1.5 text-xs font-medium text-[#14532D] dark:text-[#4ADE80] hover:underline"
+                                  >
+                                    Eeg
+                                  </button>
+                                )}
+                                {onOpenWriterEditor && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenWriterEditor(writer)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#D6CEBE] dark:border-[#383531] text-[#1C1917] dark:text-[#F5F2EB] rounded-lg hover:bg-[#EFECE5] dark:hover:bg-[#292724] transition-colors"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    <span>Beddel</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteWriterId(writer.id)}
+                                  aria-label={`Tirtir ${writer.name}`}
+                                  title="Tirtir qoraaga"
+                                  className="p-1.5 rounded-lg text-[#78716C] dark:text-[#A8A29E] hover:text-[#991B1B] dark:hover:text-[#FCA5A5] hover:bg-[#FEF2F2] dark:hover:bg-[#451A1A]/30 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 3: Upload New Book */}
       {activeTab === 'upload' && (
         <AdminUploadPanel
           embedded
@@ -822,6 +1154,179 @@ export function AdminPanel({
           onOpenBook={(book) => onOpenBook(book, 'read')}
           onNotify={onNotify}
         />
+      )}
+
+      {/* Tab: Storage Capacity & Catalog Backup/Restore */}
+      {activeTab === 'storage' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Device IndexedDB Storage Card */}
+            <div className="bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] rounded-xl p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-lg bg-[#14532D]/10 dark:bg-[#15803D]/20 text-[#14532D] dark:text-[#4ADE80] flex items-center justify-center shrink-0">
+                    <HardDrive className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-serif text-lg font-semibold text-[#1C1917] dark:text-[#F5F2EB]">
+                      Kaydka Qalabka (IndexedDB Offline)
+                    </h3>
+                    <p className="text-xs text-[#78716C] dark:text-[#A8A29E]">
+                      Buugagga, sawirrada, iyo xogta Offline waxay ku kaydsan yihiin IndexedDB (xaddiga disk-ga qalabka)
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshStorageStatus()}
+                  aria-label="Cusboonaysii cabbirka keydka"
+                  className="p-2 rounded-lg border border-[#E5E0D5] dark:border-[#2E2C29] text-[#57534E] dark:text-[#A8A29E] hover:bg-[#F8F6F1] dark:hover:bg-[#242320]"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="p-4 rounded-lg bg-[#F8F6F1] dark:bg-[#141312] border border-[#E5E0D5] dark:border-[#2E2C29] space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#57534E] dark:text-[#A8A29E]">Isticmaalka hadda:</span>
+                  <span className="font-mono font-semibold text-[#1C1917] dark:text-[#F5F2EB]">
+                    {storageEstimate?.supported
+                      ? formatOfflineBytes(storageEstimate.usageBytes)
+                      : 'Diyaar (IndexedDB)'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#57534E] dark:text-[#A8A29E]">Awoodda guud ee browser-ku siiyay:</span>
+                  <span className="font-mono font-semibold text-[#14532D] dark:text-[#4ADE80]">
+                    {storageEstimate?.supported && storageEstimate.quotaBytes > 0
+                      ? formatOfflineBytes(storageEstimate.quotaBytes)
+                      : 'Multi-GB (Unlimited Offline)'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs pt-1 border-t border-[#E5E0D5] dark:border-[#2E2C29]">
+                  <span className="text-[#57534E] dark:text-[#A8A29E]">Xaaladda ilaalinta:</span>
+                  <span
+                    className={`font-medium ${
+                      storageEstimate?.persisted
+                        ? 'text-[#14532D] dark:text-[#4ADE80]'
+                        : 'text-[#92400E] dark:text-[#FBBF24]'
+                    }`}
+                  >
+                    {storageEstimate?.persisted
+                      ? 'Persistent (Lama tirtiri karo)'
+                      : 'Standard IndexedDB'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-[#78716C] dark:text-[#A8A29E] flex-1">
+                  Firestore cache-ka qalabku wuxuu ku shaqeeyaa <strong className="text-[#1C1917] dark:text-[#F5F2EB]">CACHE_SIZE_UNLIMITED</strong>.
+                </p>
+                {!storageEstimate?.persisted && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRequestPersistStorage()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#14532D] dark:bg-[#15803D] text-white rounded-lg hover:bg-[#0F3F22] dark:hover:bg-[#166534] shrink-0"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Xooji Kaydka (Persist)</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Cloud Storage Architecture Card */}
+            <div className="bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] rounded-xl p-6 space-y-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-[#14532D]/10 dark:bg-[#15803D]/20 text-[#14532D] dark:text-[#4ADE80] flex items-center justify-center shrink-0">
+                  <Cloud className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-serif text-lg font-semibold text-[#1C1917] dark:text-[#F5F2EB]">
+                    Kaydka Cloud-ka (Buugagga &amp; Akoonnada)
+                  </h3>
+                  <p className="text-xs text-[#78716C] dark:text-[#A8A29E]">
+                    Dhibaatada 5 MB localStorage waa la xalliyay; Cloud-ka waxaa ku jira 4 hab oo is-kaabaya
+                  </p>
+                </div>
+              </div>
+
+              <ul className="space-y-2.5 text-xs">
+                <li className="p-3 rounded-lg bg-[#F8F6F1] dark:bg-[#141312] border border-[#E5E0D5] dark:border-[#2E2C29] flex items-center justify-between gap-2">
+                  <span className="font-medium text-[#1C1917] dark:text-[#F5F2EB]">
+                    1. Firestore Cloud (Toos &amp; Lacag La&apos;aan)
+                  </span>
+                  <span className="font-mono text-[#14532D] dark:text-[#4ADE80] shrink-0">
+                    ilaa 150 MB / buug · Buugag aan xaddidnayn
+                  </span>
+                </li>
+                <li className="p-3 rounded-lg bg-[#F8F6F1] dark:bg-[#141312] border border-[#E5E0D5] dark:border-[#2E2C29] flex items-center justify-between gap-2">
+                  <span className="font-medium text-[#1C1917] dark:text-[#F5F2EB]">
+                    2. Cloudflare R2 ({r2Status?.configured ? r2Status.bucket : 'Ikhtiyaari'})
+                  </span>
+                  <span className="font-mono text-[#57534E] dark:text-[#A8A29E] shrink-0">
+                    {r2Status?.configured ? 'Diyaar (ilaa 1 GB / fayl)' : '10 GB Free ($0 egress)'}
+                  </span>
+                </li>
+                <li className="p-3 rounded-lg bg-[#F8F6F1] dark:bg-[#141312] border border-[#E5E0D5] dark:border-[#2E2C29] flex items-center justify-between gap-2">
+                  <span className="font-medium text-[#1C1917] dark:text-[#F5F2EB]">
+                    3. GitHub Host ({ghStatus?.repo || 'aadamali989-star/Maktabadd'})
+                  </span>
+                  <span className="font-mono text-[#57534E] dark:text-[#A8A29E] shrink-0">
+                    {ghStatus?.configured && ghStatus?.canWrite ? 'Diyaar' : 'Ikhtiyaari (CDN)'}
+                  </span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          {/* Catalog Backup & Restore Card */}
+          <div className="bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] rounded-xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h3 className="font-serif text-lg font-semibold text-[#1C1917] dark:text-[#F5F2EB]">
+                  Badbaadinta &amp; Soo Celinta Maktabadda (JSON Backup)
+                </h3>
+                <p className="text-xs text-[#57534E] dark:text-[#A8A29E] mt-1 max-w-2xl">
+                  Kaydso nuqul dhammaan buugagga maktabadda ({books.length} buug) si haddii mar uun wax iska beddelaan ama aad domain cusub u guurto aad hal gujis ugu soo celiso.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleExportCatalogBackup}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#14532D] dark:bg-[#15803D] text-white rounded-lg hover:bg-[#0F3F22] dark:hover:bg-[#166534] transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Soo Deji Backup ({books.length} Buug)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={() => backupFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border border-[#D6CEBE] dark:border-[#383531] bg-[#F8F6F1] dark:bg-[#141312] text-[#1C1917] dark:text-[#F5F2EB] rounded-lg hover:bg-[#EFECE5] dark:hover:bg-[#242320] transition-colors disabled:opacity-50"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{backupBusy ? 'Waa la soo celinayaa...' : 'Soo Celi Backup (JSON)'}</span>
+                </button>
+                <input
+                  ref={backupFileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={handleImportCatalogBackup}
+                  className="sr-only"
+                />
+              </div>
+            </div>
+
+            <div className="p-4 rounded-lg bg-[#FEF3C7]/45 dark:bg-[#78350F]/20 border border-[#FDE68A] dark:border-[#92400E]/50 text-xs text-[#78350F] dark:text-[#FDE68A] leading-relaxed">
+              <strong>Xusuusin muhiim ah:</strong> Akoonnada (<span className="font-mono">users</span>) iyo buugagga (<span className="font-mono">books</span>) waxay ku kaydsan yihiin Firestore Cloud (<span className="font-mono">maktada-1d6f0</span>). Haddii aad app-ka ka furto cinwaan cusub (tusaale ahaan AI Studio preview vs Netlify domain), browser-ku wuxuu sameeyaa kayd cusub oo u gaar ah cinwaankaas; keliya dib ugu soo gal email-kaaga si xogtaada Cloud-ka u soo muuqato.
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Edit Book Modal */}

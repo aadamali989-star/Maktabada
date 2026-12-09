@@ -16,8 +16,9 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
+  limit,
   onSnapshot,
-  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -43,6 +44,9 @@ import {
   ensureLocalAuthPersistence,
   googleProvider,
   handleFirestoreError,
+  isFirestoreQuotaError,
+  isFirestoreQuotaPaused,
+  markFirestoreQuotaExceeded,
   OperationType,
   requestPersistentBrowserStorage,
   rtdb,
@@ -82,14 +86,15 @@ function sanitizeFileName(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
 }
 
-const MAX_COVER_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_BOOK_FILE_BYTES = 100 * 1024 * 1024;
-const MAX_FIRESTORE_CHUNKED_BOOK_BYTES = 20 * 1024 * 1024;
-const FIRESTORE_CHUNK_RAW_BYTES = 420 * 1024;
-const MAX_FIRESTORE_CHUNK_COUNT = 60;
+const MAX_COVER_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_BOOK_FILE_BYTES = 1024 * 1024 * 1024; // 1 GB max for R2 / Firebase Storage / external host
+const MAX_FIRESTORE_CHUNKED_BOOK_BYTES = 150 * 1024 * 1024; // 150 MB per book in built-in Firestore chunks
+const FIRESTORE_CHUNK_RAW_BYTES = 540 * 1024; // ~720 KB base64 <= 760,000 rules limit
+const MAX_FIRESTORE_CHUNK_COUNT = 300;
+const FIRESTORE_CHUNK_CONCURRENCY = 3;
 const MAKTABADA_CLOUD_SCHEME = 'maktabada-cloud://';
-const STORAGE_STALL_TIMEOUT_MS = 12000;
-const FIRESTORE_WRITE_TIMEOUT_MS = 15000;
+const STORAGE_STALL_TIMEOUT_MS = 6500;
+const FIRESTORE_WRITE_TIMEOUT_MS = 20000;
 let storageUnavailableInSession = false;
 
 const resolvedBlobUrlCache = new Map<string, string>();
@@ -285,7 +290,7 @@ async function uploadBookFileChunksToFirestore(params: {
   const { bookId, adminUid, file, published, stamp, onStatus } = params;
   if (file.size > MAX_FIRESTORE_CHUNKED_BOOK_BYTES) {
     throw new Error(
-      `Faylka buuggu wuu ka weyn yahay xadka kaydka tooska ah (20 MB). Fadlan dooro PDF ka yar 20 MB ama isticmaal Link HTTPS toos ah.`
+      `Faylka buuggu wuu ka weyn yahay xadka kaydka tooska ah (150 MB). Faylalka waaweyn ilaa 1 GB waxay u baahan yihiin Cloudflare R2 ama Link HTTPS toos ah.`
     );
   }
 
@@ -298,39 +303,54 @@ async function uploadBookFileChunksToFirestore(params: {
 
   const totalChunks = Math.max(1, Math.ceil(allBytes.length / FIRESTORE_CHUNK_RAW_BYTES));
   if (totalChunks > MAX_FIRESTORE_CHUNK_COUNT) {
-    throw new Error('Faylku aad buu u weyn yahay (xadka waa 20 MB).');
+    throw new Error('Faylku aad buu u weyn yahay (xadka kaydka tooska ah waa 150 MB).');
   }
 
   const mimeType = inferBookFileMimeType(file.name, file.type);
   const chunkPrefix = `chunk_${stamp}_`;
   const createdChunkIds: string[] = [];
+  let completedChunks = 0;
 
   try {
-    for (let i = 0; i < totalChunks; i += 1) {
-      const start = i * FIRESTORE_CHUNK_RAW_BYTES;
-      const end = Math.min(allBytes.length, start + FIRESTORE_CHUNK_RAW_BYTES);
-      const dataBase64 = uint8ArrayToBase64(allBytes.subarray(start, end));
-      const chunkId = `${chunkPrefix}${i}`;
+    for (let batchStart = 0; batchStart < totalChunks; batchStart += FIRESTORE_CHUNK_CONCURRENCY) {
+      const batchIndices: number[] = [];
+      for (
+        let i = batchStart;
+        i < Math.min(totalChunks, batchStart + FIRESTORE_CHUNK_CONCURRENCY);
+        i += 1
+      ) {
+        batchIndices.push(i);
+      }
 
-      await withTimeout(
-        setDoc(doc(db, 'books', bookId, 'fileChunks', chunkId), {
-          bookId,
-          index: i,
-          totalChunks,
-          mimeType,
-          dataBase64,
-          published,
-          createdBy: adminUid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
-        FIRESTORE_WRITE_TIMEOUT_MS,
-        'Kaydinta faylka ee Firestore way daahday. Hubi khadkaaga.'
+      await Promise.all(
+        batchIndices.map(async (i) => {
+          const start = i * FIRESTORE_CHUNK_RAW_BYTES;
+          const end = Math.min(allBytes.length, start + FIRESTORE_CHUNK_RAW_BYTES);
+          const dataBase64 = uint8ArrayToBase64(allBytes.subarray(start, end));
+          const chunkId = `${chunkPrefix}${i}`;
+
+          await withTimeout(
+            setDoc(doc(db, 'books', bookId, 'fileChunks', chunkId), {
+              bookId,
+              index: i,
+              totalChunks,
+              mimeType,
+              dataBase64,
+              published,
+              createdBy: adminUid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+            FIRESTORE_WRITE_TIMEOUT_MS,
+            'Kaydinta faylka ee Firestore way daahday. Hubi khadkaaga.'
+          );
+
+          createdChunkIds.push(chunkId);
+          completedChunks += 1;
+          const pct = Math.min(99, Math.round((completedChunks / totalChunks) * 100));
+          onStatus?.(`Kaydinaya faylka Maktabadda (${pct}%)...`);
+        })
       );
-
-      createdChunkIds.push(chunkId);
-      const pct = Math.min(99, Math.round(((i + 1) / totalChunks) * 100));
-      onStatus?.(`Kaydinaya faylka Maktabadda (${pct}%)...`);
     }
   } catch (err) {
     await Promise.all(
@@ -397,9 +417,26 @@ export async function resolveBookFileUrl(book: Book, isAdmin = false): Promise<s
   if (existingTask) return existingTask;
 
   const task = (async (): Promise<string> => {
+    if (isFirestoreQuotaPaused()) {
+      throw new Error(
+        'Faylka buuggan hadda lagama soo dejin karo khadka (Xadka maalinlaha ah ee Firebase wuu buuxsamay). Haddii aad horay u kaydisay Offline, ka fur Kaydka Offline.'
+      );
+    }
+
     const chunksCol = collection(db, 'books', book.id, 'fileChunks');
     const q = isAdmin ? chunksCol : query(chunksCol, where('published', '==', true));
-    const snap = await getDocs(q);
+    let snap;
+    try {
+      snap = await getDocs(q);
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreQuotaExceeded();
+        throw new Error(
+          'Faylka buuggan hadda lagama soo dejin karo khadka (Xadka maalinlaha ah ee Firebase wuu buuxsamay). Haddii aad horay u kaydisay Offline, ka fur Kaydka Offline.'
+        );
+      }
+      throw err;
+    }
 
     if (snap.empty) {
       throw new Error('Faylka buuggan lagama helin kaydka Firestore.');
@@ -579,6 +616,15 @@ function logSnapshotError(
   path: string
 ): string {
   const message = error instanceof Error ? error.message : String(error);
+  if (isFirestoreQuotaError(error)) {
+    markFirestoreQuotaExceeded();
+    console.warn(`Firestore Listener Paused (Free Daily Quota) on ${path}`);
+    return 'Xadka akhriska maalinlaha ah ee Firebase wuu buuxsamay. Xogta kaydsan ayaad sii isticmaalaysaa.';
+  }
+  if (isTransientOfflineError(error)) {
+    console.warn(`Firestore Listener Offline on ${path}`);
+    return 'Internet ma jiro (Offline).';
+  }
   console.error(
     'Firestore Listener Error: ',
     JSON.stringify({
@@ -856,7 +902,7 @@ async function ensureUserProfileSafe(
 }
 
 export async function ensureUserProfile(user: User, preferredName?: string): Promise<UserProfile> {
-  if (!isBrowserOnline()) {
+  if (!isBrowserOnline() || isFirestoreQuotaPaused()) {
     return readCachedUserProfile(user.uid) || buildFallbackUserProfile(user);
   }
 
@@ -929,6 +975,11 @@ export async function ensureUserProfile(user: User, preferredName?: string): Pro
       writeCachedUserProfile(profile);
       return profile;
     } catch (error) {
+      if (isFirestoreQuotaError(error)) {
+        markFirestoreQuotaExceeded();
+        console.warn('Skipped ensureUserProfile because daily Firestore quota was reached.');
+        return readCachedUserProfile(user.uid) || buildFallbackUserProfile(user);
+      }
       if (isTransientOfflineError(error)) {
         return readCachedUserProfile(user.uid) || buildFallbackUserProfile(user);
       }
@@ -1328,7 +1379,7 @@ export function subscribeAuthAndProfile(
   let profileSyncedOnline = false;
 
   const syncProfileWhenOnline = (user: User) => {
-    if (!isBrowserOnline()) return;
+    if (!isBrowserOnline() || isFirestoreQuotaPaused()) return;
     // Gently refresh auth token if expired after a long offline period
     void user.getIdToken(false).catch(() => undefined);
     void ensureUserProfile(user)
@@ -1340,16 +1391,17 @@ export function subscribeAuthAndProfile(
         onUpdate({ authReady: true, user, profile: ensured });
       })
       .catch((err) => {
-        if (!isTransientOfflineError(err)) {
+        if (!isTransientOfflineError(err) && !isFirestoreQuotaError(err)) {
           console.error('Failed to ensure user profile:', err);
         }
       });
   };
 
-  // Re-sync account profile & auth token automatically when network returns
+  // Re-sync auth token automatically when network returns (profile listener handles live doc)
   const handleWindowOnline = () => {
     if (disposed || !activeUser) return;
-    if (!profileSyncedOnline || isBrowserOnline()) {
+    void activeUser.getIdToken(false).catch(() => undefined);
+    if (!profileSyncedOnline && isBrowserOnline() && !isFirestoreQuotaPaused()) {
       syncProfileWhenOnline(activeUser);
     }
   };
@@ -1439,9 +1491,9 @@ export function subscribeAuthAndProfile(
     writeCachedUserProfile(initialProfile);
     onUpdate({ authReady: true, user, profile: initialProfile });
 
-    // Ensure profile exists/updates in Firestore when online (deferred cleanly if offline)
+    // Refresh auth token quietly if online; profile listener below handles reading the doc without extra transaction reads
     if (isBrowserOnline()) {
-      syncProfileWhenOnline(user);
+      void user.getIdToken(false).catch(() => undefined);
     }
 
     presenceCleanup = setupUserPresence(user.uid);
@@ -1453,6 +1505,11 @@ export function subscribeAuthAndProfile(
         if (disposed || activeUid !== user.uid) return;
         if (snap.exists()) {
           const freshProfile = snap.data() as UserProfile;
+          const isBootstrappedAdmin =
+            user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL && user.emailVerified;
+          if (isBootstrappedAdmin && freshProfile.role !== 'admin' && !profileSyncedOnline) {
+            syncProfileWhenOnline(user);
+          }
           if (!snap.metadata.fromCache) {
             profileSyncedOnline = true;
           }
@@ -1463,16 +1520,19 @@ export function subscribeAuthAndProfile(
             user: activeUser || user,
             profile: freshProfile,
           });
-        } else if (lastKnownProfile) {
-          onUpdate({ authReady: true, user: activeUser || user, profile: lastKnownProfile });
+        } else {
+          // Document does not exist yet in Firestore; create it once online
+          if (!snap.metadata.fromCache && isBrowserOnline() && !isFirestoreQuotaPaused()) {
+            syncProfileWhenOnline(user);
+          } else if (lastKnownProfile) {
+            onUpdate({ authReady: true, user: activeUser || user, profile: lastKnownProfile });
+          }
         }
       },
       (error) => {
         if (disposed || activeUid !== user.uid) return;
-        if (!isTransientOfflineError(error)) {
-          logSnapshotError(error, OperationType.GET, userPath);
-        }
-        // Preserve last known/cached profile on transient network or permission hiccups
+        logSnapshotError(error, OperationType.GET, userPath);
+        // Preserve last known/cached profile on transient network, quota, or permission hiccups
         if (lastKnownProfile) {
           onUpdate({ authReady: true, user: activeUser || user, profile: lastKnownProfile });
         }
@@ -1492,10 +1552,14 @@ export function subscribeAuthAndProfile(
 
 function setupUserPresence(uid: string): () => void {
   const userDocRef = doc(db, 'users', uid);
+  let lastPresenceWriteMs = 0;
 
-  const setFirestoreOnline = async (online: boolean) => {
-    // Do not pile up redundant presence writes in IndexedDB while offline
-    if (!isBrowserOnline()) return;
+  const setFirestoreOnline = async (online: boolean, force = false) => {
+    // Do not pile up redundant presence writes in IndexedDB while offline or quota-paused
+    if (!isBrowserOnline() || isFirestoreQuotaPaused()) return;
+    const now = Date.now();
+    if (!force && online && now - lastPresenceWriteMs < 180000) return;
+    lastPresenceWriteMs = now;
     try {
       await updateDoc(userDocRef, {
         online,
@@ -1503,11 +1567,11 @@ function setupUserPresence(uid: string): () => void {
         updatedAt: serverTimestamp(),
       });
     } catch {
-      // Ignore transient offline errors during unload
+      // Ignore transient offline/quota errors during presence updates
     }
   };
 
-  void setFirestoreOnline(true);
+  void setFirestoreOnline(true, true);
 
   let rtdbConnectedUnsub: (() => void) | null = null;
   if (rtdb) {
@@ -1550,11 +1614,11 @@ function setupUserPresence(uid: string): () => void {
   };
 
   const handleOnline = () => {
-    void setFirestoreOnline(true);
+    void setFirestoreOnline(true, true);
   };
 
   const handlePageHide = () => {
-    void setFirestoreOnline(false);
+    void setFirestoreOnline(false, true);
   };
 
   document.addEventListener('visibilitychange', handleVisibility);
@@ -1565,7 +1629,7 @@ function setupUserPresence(uid: string): () => void {
     if (document.visibilityState === 'visible' && isBrowserOnline()) {
       void setFirestoreOnline(true);
     }
-  }, 60000);
+  }, 300000);
 
   return () => {
     document.removeEventListener('visibilitychange', handleVisibility);
@@ -1601,12 +1665,19 @@ async function updatePresenceOffline(uid: string): Promise<void> {
 
 export function subscribeBooks(
   isAdmin: boolean,
-  onBooks: (books: Book[]) => void,
+  onBooks: (books: Book[], meta?: { fromCache: boolean }) => void,
   onError?: (message: string) => void
 ): Unsubscribe {
+  if (isFirestoreQuotaPaused()) {
+    onError?.('Xadka akhriska maalinlaha ah ee Firebase wuu buuxsamay.');
+    return () => {};
+  }
+
   const booksPath = 'books';
   const booksRef = collection(db, 'books');
-  const q = isAdmin ? booksRef : query(booksRef, where('published', '==', true));
+  const q = isAdmin
+    ? query(booksRef, limit(150))
+    : query(booksRef, where('published', '==', true), limit(150));
 
   const toMillis = (val: unknown): number => {
     if (!val) return 0;
@@ -1626,7 +1697,7 @@ export function subscribeBooks(
           ...(d.data() as Omit<Book, 'id'>),
         }))
         .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-      onBooks(items);
+      onBooks(items, { fromCache: snapshot.metadata.fromCache });
     },
     (error) => {
       const msg = logSnapshotError(error, OperationType.LIST, booksPath);
@@ -1709,6 +1780,7 @@ export interface CreateBookInput {
   bookFile: File | null;
   coverFallbackUrl?: string;
   fileFallbackUrl?: string;
+  writerId?: string;
   adminUid: string;
   onProgress?: (statusLabel: string) => void;
 }
@@ -1813,6 +1885,40 @@ async function uploadBookAssetWithCloudFirst(params: {
     }
   }
 
+  // Optional Cloud Storage: Firebase Storage bucket (supports large files when enabled)
+  if (!storageUnavailableInSession && auth.currentUser) {
+    try {
+      const cleanName = sanitizeFileName(file.name);
+      const storagePath = `${folder}/${Date.now()}_${cleanName}`;
+      onStatus?.(
+        isCover
+          ? 'Soo gelinaya jaldiga Firebase Storage...'
+          : 'Soo gelinaya faylka Firebase Storage...'
+      );
+      const uploadedUrl = await uploadFileWithProgress(storagePath, file, {
+        contentType: file.type || undefined,
+        stallTimeoutMs: STORAGE_STALL_TIMEOUT_MS,
+        itemLabel: isCover ? 'sawirka jaldiga' : 'faylka buugga',
+        onProgress: (pct) => {
+          onStatus?.(
+            isCover
+              ? `Soo gelinaya jaldiga Firebase Storage (${pct}%)...`
+              : `Soo gelinaya buugga Firebase Storage (${pct}%)...`
+          );
+        },
+      });
+      return {
+        url: sanitizeString(
+          uploadedUrl,
+          isCover ? BLUEPRINT_LIMITS.book.coverUrlMax : BLUEPRINT_LIMITS.book.urlMax
+        ),
+        usedTextFallback: false,
+      };
+    } catch {
+      // Fall back transparently to Zero-Config Built-in Storage / Firestore chunks
+    }
+  }
+
   // Zero-Config Built-in Storage (Works immediately without any external setup!)
   if (isCover) {
     onStatus?.('Habaynaya sawirka jaldiga HD...');
@@ -1858,12 +1964,12 @@ export async function createBookRecord(input: CreateBookInput): Promise<string> 
       throw new Error('Sawirka jaldiga waa inuu noqdaa PNG, JPG, ama WebP.');
     }
     if (input.coverFile.size > MAX_COVER_FILE_BYTES) {
-      throw new Error('Sawirka jaldigu waa inuu ka yaraadaa 10 MB.');
+      throw new Error('Sawirka jaldigu waa inuu ka yaraadaa 15 MB.');
     }
   }
 
   if (input.bookFile && input.bookFile.size > MAX_BOOK_FILE_BYTES) {
-    throw new Error('Faylka buuggu waa inuu ka yaraadaa 100 MB.');
+    throw new Error('Faylka buuggu waa inuu ka yaraadaa 1 GB.');
   }
 
   const stamp = Date.now();
@@ -1906,7 +2012,7 @@ export async function createBookRecord(input: CreateBookInput): Promise<string> 
     if (bookResult.useFirestoreChunks) {
       if (input.bookFile.size > MAX_FIRESTORE_CHUNKED_BOOK_BYTES) {
         throw new Error(
-          'Faylka buuggu wuu ka weyn yahay 20 MB. Fadlan dooro PDF ka yar 20 MB ama geli Link HTTPS toos ah.'
+          'Faylka buuggu wuu ka weyn yahay 150 MB (xadka kaydka tooska ah). Faylalka waaweyn ilaa 1 GB waxaad ku shubi kartaa Cloudflare R2 ama Link HTTPS toos ah.'
         );
       }
       uploadViaFirestoreChunks = true;
@@ -1949,6 +2055,10 @@ export async function createBookRecord(input: CreateBookInput): Promise<string> 
     createdBy: input.adminUid,
     ratingSum: 0,
     ratingCount: 0,
+    viewCount: 0,
+    ...(input.writerId && BLUEPRINT_LIMITS.idPattern.test(input.writerId.trim())
+      ? { writerId: input.writerId.trim() }
+      : {}),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -1957,7 +2067,7 @@ export async function createBookRecord(input: CreateBookInput): Promise<string> 
     await withTimeout(
       setDoc(bookRef, payload),
       FIRESTORE_WRITE_TIMEOUT_MS,
-      'Kaydinta Firestore way daahday. Hubi internet-kaaga ama xisaabta Admin-ka.'
+      'Kaydinta Firestore way daahday. Hubi internet-kaaga ama akoonkaaga.'
     );
 
     if (uploadViaFirestoreChunks && input.bookFile) {
@@ -2009,6 +2119,7 @@ export interface UpdateBookInput {
   fileFallbackUrl?: string;
   coverFile?: File | null;
   bookFile?: File | null;
+  writerId?: string;
   adminUid?: string;
   onProgress?: (statusLabel: string) => void;
 }
@@ -2040,12 +2151,12 @@ export async function updateBookRecord(
       throw new Error('Sawirka jaldiga waa inuu noqdaa PNG, JPG, ama WebP.');
     }
     if (input.coverFile.size > MAX_COVER_FILE_BYTES) {
-      throw new Error('Sawirka jaldigu waa inuu ka yaraadaa 10 MB.');
+      throw new Error('Sawirka jaldigu waa inuu ka yaraadaa 15 MB.');
     }
   }
 
   if (input.bookFile && input.bookFile.size > MAX_BOOK_FILE_BYTES) {
-    throw new Error('Faylka buuggu waa inuu ka yaraadaa 100 MB.');
+    throw new Error('Faylka buuggu waa inuu ka yaraadaa 1 GB.');
   }
 
   const stamp = Date.now();
@@ -2103,12 +2214,12 @@ export async function updateBookRecord(
     if (bookResult.useFirestoreChunks) {
       if (input.bookFile.size > MAX_FIRESTORE_CHUNKED_BOOK_BYTES) {
         throw new Error(
-          'Faylka buuggu wuu ka weyn yahay 20 MB. Fadlan dooro PDF ka yar 20 MB ama geli Link HTTPS toos ah.'
+          'Faylka buuggu wuu ka weyn yahay 150 MB (xadka kaydka tooska ah). Faylalka waaweyn ilaa 1 GB waxaad ku shubi kartaa Cloudflare R2 ama Link HTTPS toos ah.'
         );
       }
       const uploaderUid = input.adminUid || auth.currentUser?.uid || '';
       if (!uploaderUid) {
-        throw new Error('Fadlan dib u soo gal xisaabtaada Admin-ka.');
+        throw new Error('Fadlan dib u soo gal akoonkaaga.');
       }
       fileUrl = await uploadBookFileChunksToFirestore({
         bookId,
@@ -2141,10 +2252,17 @@ export async function updateBookRecord(
         allowDownload: Boolean(input.allowDownload),
         published: Boolean(input.published),
         contentText: sanitizeString(contentText, BLUEPRINT_LIMITS.book.contentTextMax),
+        ...(input.writerId !== undefined
+          ? {
+              writerId: BLUEPRINT_LIMITS.idPattern.test(input.writerId.trim())
+                ? input.writerId.trim()
+                : '',
+            }
+          : {}),
         updatedAt: serverTimestamp(),
       }),
       FIRESTORE_WRITE_TIMEOUT_MS,
-      'Kaydinta Firestore way daahday. Hubi internet-kaaga ama xisaabta Admin-ka.'
+      'Kaydinta Firestore way daahday. Hubi internet-kaaga ama akoonkaaga.'
     );
 
     if (uploadedChunkPrefix) {
@@ -2234,33 +2352,58 @@ export async function deleteBookRecord(bookId: string): Promise<void> {
 export async function fetchUserBookRatings(
   uid: string,
   bookIds: string[]
-): Promise<Record<string, number>> {
-  const validIds = bookIds.filter((id) => BLUEPRINT_LIMITS.idPattern.test(id));
-  if (validIds.length === 0) return {};
-
-  const entries = await Promise.all(
-    validIds.map(async (bookId) => {
-      const ratingPath = `books/${bookId}/ratings/${uid}`;
-      try {
-        const snap = await getDoc(doc(db, 'books', bookId, 'ratings', uid));
-        if (snap.exists()) {
-          const val = Number(snap.data()?.rating);
-          if (Number.isInteger(val) && val >= BLUEPRINT_LIMITS.book.ratingMin && val <= BLUEPRINT_LIMITS.book.ratingMax) {
-            return [bookId, val] as const;
-          }
-        }
-        return null;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, ratingPath);
-      }
-    })
+): Promise<{ ratings: Record<string, number>; checkedIds: string[]; quotaAborted: boolean }> {
+  const validIds = Array.from(
+    new Set(bookIds.filter((id) => BLUEPRINT_LIMITS.idPattern.test(id)))
   );
+  if (validIds.length === 0 || isFirestoreQuotaPaused() || !isBrowserOnline()) {
+    return { ratings: {}, checkedIds: [], quotaAborted: isFirestoreQuotaPaused() };
+  }
 
   const map: Record<string, number> = {};
-  for (const item of entries) {
-    if (item) map[item[0]] = item[1];
+  const checkedIds: string[] = [];
+  let quotaAborted = false;
+
+  const BATCH_SIZE = 4;
+  for (let i = 0; i < validIds.length; i += BATCH_SIZE) {
+    if (isFirestoreQuotaPaused() || quotaAborted) {
+      quotaAborted = true;
+      break;
+    }
+    const batch = validIds.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (bookId) => {
+        if (quotaAborted) return;
+        try {
+          const snap = await getDoc(doc(db, 'books', bookId, 'ratings', uid));
+          checkedIds.push(bookId);
+          if (snap.exists()) {
+            const val = Number(snap.data()?.rating);
+            if (
+              Number.isInteger(val) &&
+              val >= BLUEPRINT_LIMITS.book.ratingMin &&
+              val <= BLUEPRINT_LIMITS.book.ratingMax
+            ) {
+              map[bookId] = val;
+            }
+          }
+        } catch (error) {
+          if (isFirestoreQuotaError(error)) {
+            quotaAborted = true;
+            markFirestoreQuotaExceeded();
+            return;
+          }
+          // Skip individual rating lookup failure without aborting the app or flooding console errors
+        }
+      })
+    );
   }
-  return map;
+
+  if (quotaAborted) {
+    console.warn('Paused rating lookups because Firebase free daily read quota was reached.');
+  }
+
+  return { ratings: map, checkedIds, quotaAborted };
 }
 
 export async function rateBook(
@@ -2325,13 +2468,101 @@ export async function rateBook(
   }
 }
 
+const VIEWED_BOOKS_STORAGE_KEY = 'maktabada_viewed_books_v1';
+const inFlightViewRecords = new Set<string>();
+const sessionViewedBookKeys = new Set<string>();
+
+function readViewedBooksMap(): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(VIEWED_BOOKS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, number> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        clean[key] = val;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeViewedBookKey(key: string): void {
+  sessionViewedBookKeys.add(key);
+  try {
+    const map = readViewedBooksMap();
+    map[key] = Date.now();
+    // Keep only the latest 500 view records in localStorage to stay tiny
+    const entries = Object.entries(map)
+      .sort(([, a], [, b]) => b - a)
+      .slice(0, 500);
+    window.localStorage.setItem(VIEWED_BOOKS_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function formatBookViewCount(count?: number): string {
+  const safe = typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  if (safe < 1000) return String(safe);
+  if (safe < 10000) return `${(safe / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  if (safe < 1000000) return `${Math.floor(safe / 1000)}K`;
+  return `${(safe / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+}
+
+export async function recordBookView(bookId: string, uid?: string | null): Promise<boolean> {
+  if (!BLUEPRINT_LIMITS.idPattern.test(bookId) || !isBrowserOnline()) {
+    return false;
+  }
+
+  const viewerKey = `${uid || 'guest'}:${bookId}`;
+  if (inFlightViewRecords.has(viewerKey) || sessionViewedBookKeys.has(viewerKey)) {
+    return false;
+  }
+
+  const stored = readViewedBooksMap();
+  if (typeof stored[viewerKey] === 'number') {
+    sessionViewedBookKeys.add(viewerKey);
+    return false;
+  }
+
+  inFlightViewRecords.add(viewerKey);
+  try {
+    await updateDoc(doc(db, 'books', bookId), {
+      viewCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+    writeViewedBookKey(viewerKey);
+    return true;
+  } catch (error) {
+    if (!isTransientOfflineError(error)) {
+      console.warn('Book view increment skipped:', error);
+    }
+    return false;
+  } finally {
+    inFlightViewRecords.delete(viewerKey);
+  }
+}
+
 export function subscribeUserReadingProgress(
   uid: string,
   onProgress: (progressMap: Record<string, ReadingProgress>) => void,
   onError?: (message: string) => void
 ): Unsubscribe {
+  if (isFirestoreQuotaPaused()) {
+    onError?.('Xadka akhriska maalinlaha ah ee Firebase wuu buuxsamay.');
+    return () => {};
+  }
+
   const progressPath = `users/${uid}/progress`;
-  const q = query(collection(db, 'users', uid, 'progress'), where('userId', '==', uid));
+  const q = query(
+    collection(db, 'users', uid, 'progress'),
+    where('userId', '==', uid),
+    limit(200)
+  );
 
   return onSnapshot(
     q,
@@ -2418,9 +2649,17 @@ export function subscribeUserReadingLogs(
     onLogs({});
     return () => {};
   }
+  if (isFirestoreQuotaPaused()) {
+    onError?.('Xadka akhriska maalinlaha ah ee Firebase wuu buuxsamay.');
+    return () => {};
+  }
 
   const logsPath = `users/${uid}/readingLogs`;
-  const q = query(collection(db, 'users', uid, 'readingLogs'), where('userId', '==', uid));
+  const q = query(
+    collection(db, 'users', uid, 'readingLogs'),
+    where('userId', '==', uid),
+    limit(365)
+  );
 
   return onSnapshot(
     q,
@@ -2580,10 +2819,16 @@ export function subscribeBookComments(
     onComments([]);
     return () => {};
   }
+  if (isFirestoreQuotaPaused()) {
+    onError?.('Xadka akhriska maalinlaha ah ee Firebase wuu buuxsamay.');
+    return () => {};
+  }
 
   const commentsPath = `books/${bookId}/comments`;
   const commentsCol = collection(db, 'books', bookId, 'comments');
-  const q = isAdmin ? commentsCol : query(commentsCol, where('published', '==', true));
+  const q = isAdmin
+    ? query(commentsCol, limit(100))
+    : query(commentsCol, where('published', '==', true), limit(100));
 
   const toMillis = (val: unknown): number => {
     if (!val) return Date.now();
@@ -2706,26 +2951,34 @@ export async function fetchAllCommentsForAdmin(
     return 0;
   };
 
-  const results = await Promise.all(
-    firestoreBooks.map(async (book) => {
-      const commentsPath = `books/${book.id}/comments`;
-      try {
-        const snap = await getDocs(collection(db, 'books', book.id, 'comments'));
-        return snap.docs.map((d) => ({
+  if (isFirestoreQuotaPaused()) {
+    return [];
+  }
+
+  const allComments: AdminCommentItem[] = [];
+  for (const book of firestoreBooks) {
+    if (isFirestoreQuotaPaused()) break;
+    try {
+      const snap = await getDocs(query(collection(db, 'books', book.id, 'comments'), limit(50)));
+      for (const d of snap.docs) {
+        allComments.push({
           id: d.id,
           ...(d.data() as Omit<BookComment, 'id'>),
           bookTitle: book.title,
-        }));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, commentsPath);
-        return [];
+        });
       }
-    })
-  );
+    } catch (error) {
+      if (isFirestoreQuotaError(error)) {
+        markFirestoreQuotaExceeded();
+        break;
+      }
+      if (!isTransientOfflineError(error)) {
+        handleFirestoreError(error, OperationType.LIST, `books/${book.id}/comments`);
+      }
+    }
+  }
 
-  return results
-    .flat()
-    .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+  return allComments.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
 }
 
 export async function toggleCommentPublished(
@@ -2774,10 +3027,27 @@ export function subscribeUsersAndPresence(
     onUpdate(merged);
   };
 
+  const toMillis = (val: unknown): number => {
+    if (!val) return 0;
+    if (typeof val === 'number') return val;
+    if (typeof val === 'object' && val !== null && 'toMillis' in val) {
+      try {
+        return (val as { toMillis: () => number }).toMillis();
+      } catch {
+        return 0;
+      }
+    }
+    return 0;
+  };
+
+  // Query without server-side orderBy('createdAt') so user docs missing or pending createdAt are never silently excluded
   const usersUnsub = onSnapshot(
-    query(collection(db, 'users'), orderBy('createdAt', 'desc')),
+    collection(db, 'users'),
     (snapshot) => {
-      usersList = snapshot.docs.map((d) => d.data() as UserProfile);
+      usersList = snapshot.docs
+        .map((d) => d.data() as UserProfile)
+        .filter((u) => Boolean(u && typeof u.uid === 'string'))
+        .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
       emit();
     },
     (error) => {
@@ -2855,3 +3125,157 @@ export async function triggerBookDownload(book: Book, isAdmin = false): Promise<
     URL.revokeObjectURL(objectUrl);
   }
 }
+
+export interface CatalogBackupPayload {
+  version: number;
+  exportedAt: string;
+  source: string;
+  books: Array<{
+    id: string;
+    title: string;
+    author: string;
+    category: string;
+    description: string;
+    coverUrl: string;
+    fileUrl: string;
+    fileName: string;
+    fileType: BookFileType;
+    allowDownload: boolean;
+    published: boolean;
+    contentText: string;
+  }>;
+}
+
+export function buildCatalogBackupPayload(books: Book[]): CatalogBackupPayload {
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    source: 'maktabada.so',
+    books: books
+      .filter((b) => !isStarterBook(b))
+      .map((b) => ({
+        id: b.id,
+        title: b.title || '',
+        author: b.author || '',
+        category: b.category || 'Guud',
+        description: b.description || '',
+        coverUrl: b.coverUrl || '',
+        fileUrl: b.fileUrl || '',
+        fileName: b.fileName || '',
+        fileType: b.fileType || 'pdf',
+        allowDownload: Boolean(b.allowDownload),
+        published: Boolean(b.published),
+        contentText: b.contentText || '',
+      })),
+  };
+}
+
+export async function importBooksCatalogBackup(params: {
+  payload: unknown;
+  adminUid: string;
+  existingBooks: Book[];
+}): Promise<{ importedCount: number; skippedCount: number }> {
+  assertBrowserOnline();
+  const { payload, adminUid, existingBooks } = params;
+  if (!BLUEPRINT_LIMITS.idPattern.test(adminUid)) {
+    throw new Error('Aqoonsiga Admin-ka ma saxna.');
+  }
+
+  const rawList = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === 'object' && Array.isArray((payload as { books?: unknown }).books)
+    ? (payload as { books: unknown[] }).books
+    : null;
+
+  if (!rawList) {
+    throw new Error('Faylka Backup-ka ma laha qaab sax ah (JSON books array).');
+  }
+
+  const existingIds = new Set(existingBooks.map((b) => b.id));
+  const existingSignatures = new Set(
+    existingBooks.map(
+      (b) => `${b.title.trim().toLowerCase()}::${b.author.trim().toLowerCase()}`
+    )
+  );
+
+  let importedCount = 0;
+  let skippedCount = 0;
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') {
+      skippedCount += 1;
+      continue;
+    }
+    const raw = item as Partial<Book>;
+    const cleanTitle = sanitizeString(String(raw.title || ''), BLUEPRINT_LIMITS.book.titleMax);
+    const cleanAuthor = sanitizeString(String(raw.author || ''), BLUEPRINT_LIMITS.book.authorMax);
+    const cleanCategory =
+      sanitizeString(String(raw.category || ''), BLUEPRINT_LIMITS.book.categoryMax) || 'Guud';
+
+    if (
+      cleanTitle.length < BLUEPRINT_LIMITS.book.titleMin ||
+      cleanAuthor.length < BLUEPRINT_LIMITS.book.authorMin
+    ) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const sig = `${cleanTitle.toLowerCase()}::${cleanAuthor.toLowerCase()}`;
+    const candidateId = typeof raw.id === 'string' && BLUEPRINT_LIMITS.idPattern.test(raw.id)
+      ? raw.id
+      : '';
+
+    if ((candidateId && existingIds.has(candidateId)) || existingSignatures.has(sig)) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const validFileType: BookFileType =
+      raw.fileType === 'epub' || raw.fileType === 'txt' || raw.fileType === 'article'
+        ? raw.fileType
+        : 'pdf';
+
+    // maktabada-cloud:// URLs without chunks in this DB cannot be synthesized from metadata JSON alone
+    const rawFileUrl = typeof raw.fileUrl === 'string' ? raw.fileUrl.trim() : '';
+    const safeFileUrl = isMaktabadaCloudFileUrl(rawFileUrl)
+      ? ''
+      : sanitizeString(rawFileUrl, BLUEPRINT_LIMITS.book.urlMax);
+
+    const targetRef = candidateId
+      ? doc(db, 'books', candidateId)
+      : doc(collection(db, 'books'));
+
+    await setDoc(targetRef, {
+      title: cleanTitle,
+      author: cleanAuthor,
+      category: cleanCategory,
+      description: sanitizeString(
+        String(raw.description || ''),
+        BLUEPRINT_LIMITS.book.descriptionMax
+      ),
+      coverUrl: sanitizeString(String(raw.coverUrl || ''), BLUEPRINT_LIMITS.book.coverUrlMax),
+      fileUrl: safeFileUrl,
+      fileName: sanitizeString(String(raw.fileName || ''), BLUEPRINT_LIMITS.book.fileNameMax),
+      fileType: validFileType,
+      allowDownload: Boolean(raw.allowDownload ?? true),
+      published: Boolean(raw.published ?? true),
+      contentText: sanitizeString(
+        String(raw.contentText || ''),
+        BLUEPRINT_LIMITS.book.contentTextMax
+      ),
+      createdBy: adminUid,
+      ratingSum: 0,
+      ratingCount: 0,
+      viewCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    existingIds.add(targetRef.id);
+    existingSignatures.add(sig);
+    importedCount += 1;
+  }
+
+  return { importedCount, skippedCount };
+}
+

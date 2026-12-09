@@ -22,9 +22,9 @@ interface R2Credentials {
 
 const DEFAULT_GITHUB_REPO = 'aadamali989-star/Maktabadd';
 const BOOTSTRAPPED_ADMIN_EMAIL = 'aadamali989@gmail.com';
-const MAX_COVER_BYTES = 10 * 1024 * 1024;
+const MAX_COVER_BYTES = 15 * 1024 * 1024;
 const MAX_BOOK_BYTES = 25 * 1024 * 1024;
-const MAX_R2_PRESIGN_BOOK_BYTES = 100 * 1024 * 1024;
+const MAX_R2_PRESIGN_BOOK_BYTES = 1024 * 1024 * 1024;
 const MAX_R2_PROXY_BOOK_BYTES = 40 * 1024 * 1024;
 const r2TextEncoder = new TextEncoder();
 
@@ -555,7 +555,7 @@ async function startServer() {
         hasPublicUrl: false,
         publicUrl: '',
         canPresign: false,
-        maxDirectMb: 100,
+        maxDirectMb: 1024,
       });
       return;
     }
@@ -567,7 +567,7 @@ async function startServer() {
       hasPublicUrl: Boolean(creds.publicUrl),
       publicUrl: creds.publicUrl,
       canPresign: true,
-      maxDirectMb: 100,
+      maxDirectMb: 1024,
     });
   });
 

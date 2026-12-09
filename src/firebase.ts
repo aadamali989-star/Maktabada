@@ -11,6 +11,7 @@ import {
   type Auth,
 } from 'firebase/auth';
 import {
+  CACHE_SIZE_UNLIMITED,
   doc,
   getDocFromServer,
   getFirestore,
@@ -65,17 +66,42 @@ export async function ensureLocalAuthPersistence(): Promise<void> {
   }
 }
 
-export function requestPersistentBrowserStorage(): void {
-  if (typeof navigator === 'undefined' || !navigator.storage?.persist) return;
-  void navigator.storage
-    .persisted()
-    .then((already) => {
-      if (!already) {
-        return navigator.storage.persist();
-      }
-      return true;
-    })
-    .catch(() => undefined);
+export interface DeviceStorageEstimate {
+  usageBytes: number;
+  quotaBytes: number;
+  persisted: boolean;
+  supported: boolean;
+}
+
+export async function requestPersistentBrowserStorage(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.persist) return false;
+  try {
+    const already = await navigator.storage.persisted();
+    if (already) return true;
+    return await navigator.storage.persist();
+  } catch {
+    return false;
+  }
+}
+
+export async function getDeviceStorageEstimate(): Promise<DeviceStorageEstimate> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) {
+    return { usageBytes: 0, quotaBytes: 0, persisted: false, supported: false };
+  }
+  try {
+    const [est, persisted] = await Promise.all([
+      navigator.storage.estimate(),
+      navigator.storage.persisted ? navigator.storage.persisted().catch(() => false) : Promise.resolve(false),
+    ]);
+    return {
+      usageBytes: typeof est.usage === 'number' ? est.usage : 0,
+      quotaBytes: typeof est.quota === 'number' ? est.quota : 0,
+      persisted: Boolean(persisted),
+      supported: true,
+    };
+  } catch {
+    return { usageBytes: 0, quotaBytes: 0, persisted: false, supported: false };
+  }
 }
 
 function createFirestoreDb(): Firestore {
@@ -85,6 +111,7 @@ function createFirestoreDb(): Firestore {
       {
         experimentalForceLongPolling: true,
         localCache: persistentLocalCache({
+          cacheSizeBytes: CACHE_SIZE_UNLIMITED,
           tabManager: persistentMultipleTabManager(),
         }),
       },
@@ -145,11 +172,112 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export const FIRESTORE_QUOTA_EVENT = 'maktabada-firestore-quota';
+const QUOTA_PAUSE_STORAGE_KEY = 'maktabada_firestore_quota_pause_v1';
+const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+
+function readPersistedQuotaPauseUntil(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = window.localStorage.getItem(QUOTA_PAUSE_STORAGE_KEY);
+    const val = raw ? Number(raw) : 0;
+    return Number.isFinite(val) && val > Date.now() ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
+let quotaPausedUntilMs = readPersistedQuotaPauseUntil();
+let lastQuotaEventAtMs = 0;
+
+export function isTransientOfflineError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  const code = String((error as { code?: unknown }).code || '').toLowerCase();
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('network')
+  );
+}
+
+export function isFirestoreQuotaError(error: unknown): boolean {
+  if (!error) return false;
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  const code =
+    typeof error === 'object' && error !== null
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily read units') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('xadka akhriska maalinlaha')
+  );
+}
+
+export function isFirestoreQuotaPaused(): boolean {
+  if (quotaPausedUntilMs <= 0) {
+    quotaPausedUntilMs = readPersistedQuotaPauseUntil();
+  }
+  if (Date.now() >= quotaPausedUntilMs) {
+    if (quotaPausedUntilMs !== 0 && typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(QUOTA_PAUSE_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    quotaPausedUntilMs = 0;
+    return false;
+  }
+  return true;
+}
+
+export function markFirestoreQuotaExceeded(): void {
+  const now = Date.now();
+  quotaPausedUntilMs = now + QUOTA_COOLDOWN_MS;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(QUOTA_PAUSE_STORAGE_KEY, String(quotaPausedUntilMs));
+    } catch {
+      // Ignore storage errors
+    }
+    if (now - lastQuotaEventAtMs > 10000) {
+      lastQuotaEventAtMs = now;
+      window.dispatchEvent(new CustomEvent(FIRESTORE_QUOTA_EVENT));
+    }
+  }
+}
+
+export function clearFirestoreQuotaPause(): void {
+  quotaPausedUntilMs = 0;
+  lastQuotaEventAtMs = 0;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(QUOTA_PAUSE_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  if (isFirestoreQuotaError(error)) {
+    markFirestoreQuotaExceeded();
+    console.warn(`Firestore free-tier quota reached during ${operationType} on ${path || 'unknown'}.`);
+    throw new Error(
+      'Xadka akhriska maalinlaha ah ee kaydka (Firebase Free Quota) wuu buuxsamay. Xogta ku kaydsan qalabkaaga ayaad sii isticmaalaysaa.'
+    );
+  }
+
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -171,41 +299,30 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-function isTransientOfflineError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  const msg = error.message.toLowerCase();
-  const code = (error as { code?: unknown }).code;
-  return (
-    code === 'unavailable' ||
-    msg.includes('client is offline') ||
-    msg.includes('unavailable') ||
-    msg.includes('network')
-  );
-}
-
 export async function testConnection(): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return false;
   }
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await getDocFromServer(doc(db, 'test', 'connection'));
-      return true;
-    } catch (error) {
-      if (isTransientOfflineError(error)) {
-        if (attempt === 0) {
-          await new Promise((resolve) => setTimeout(resolve, 2000));
-          continue;
-        }
-        console.warn('Firestore connection check: operating in offline/cached mode.');
-        return false;
-      }
-      // Reaching the server (even on permission-denied for test/connection) confirms connectivity
-      return true;
-    }
+  if (isFirestoreQuotaPaused()) {
+    return false;
   }
-  return false;
+
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return true;
+  } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markFirestoreQuotaExceeded();
+      console.warn('Firestore connection check: daily quota limit reached; operating from local cache.');
+      return false;
+    }
+    if (isTransientOfflineError(error)) {
+      console.warn('Firestore connection check: operating in offline/cached mode.');
+      return false;
+    }
+    // Reaching the server (even on permission-denied for test/connection) confirms connectivity
+    return true;
+  }
 }
 
 void testConnection();

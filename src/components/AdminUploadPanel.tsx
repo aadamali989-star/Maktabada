@@ -13,6 +13,9 @@ interface AdminUploadPanelProps {
   existingCategories: string[];
   onPublished: () => void;
   embedded?: boolean;
+  defaultAuthor?: string;
+  defaultWriterId?: string;
+  isCreatorMode?: boolean;
 }
 
 const DEFAULT_CATEGORIES = ['Taariikh', 'Saynis', 'Suugaan', 'Tignoolajiyada', 'Diin', 'Dhaqaale'];
@@ -22,13 +25,16 @@ export function AdminUploadPanel({
   existingCategories,
   onPublished,
   embedded = false,
+  defaultAuthor = '',
+  defaultWriterId,
+  isCreatorMode = false,
 }: AdminUploadPanelProps) {
   const categoryOptions = Array.from(
     new Set([...DEFAULT_CATEGORIES, ...existingCategories])
   );
 
   const [title, setTitle] = useState('');
-  const [author, setAuthor] = useState('');
+  const [author, setAuthor] = useState(defaultAuthor);
   const [selectedCategory, setSelectedCategory] = useState(categoryOptions[0] || 'Taariikh');
   const [customCategory, setCustomCategory] = useState('');
   const [useCustomCategory, setUseCustomCategory] = useState(false);
@@ -129,12 +135,13 @@ export function AdminUploadPanel({
         bookFile,
         coverFallbackUrl,
         fileFallbackUrl,
+        writerId: defaultWriterId,
         adminUid,
         onProgress: (status) => setUploadStatus(status),
       });
 
       setTitle('');
-      setAuthor('');
+      setAuthor(defaultAuthor || '');
       setDescription('');
       setContentText('');
       setCustomCategory('');
@@ -143,7 +150,11 @@ export function AdminUploadPanel({
       setBookFile(null);
       setCoverFallbackUrl('');
       setFileFallbackUrl('');
-      setSuccessMsg('Buugga cusub si guul leh ayaa loogu kaydiyay maktabada.so!');
+      setSuccessMsg(
+        isCreatorMode
+          ? 'Buuggaaga cusub si guul leh ayaa loogu daabacay boggaaga!'
+          : 'Buugga cusub si guul leh ayaa loogu kaydiyay maktabada.so!'
+      );
       onPublished();
     } catch (err) {
       const msg = extractErrorMessage(err);
@@ -343,14 +354,14 @@ export function AdminUploadPanel({
               <Database className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 {r2Ready
-                  ? `Cloudflare R2 Storage waa diyaar (${r2Status?.bucket || 'R2'}): PDF/EPUB (ilaa ${r2Status?.maxDirectMb || 100} MB) iyo sawirrada jaldiga toos ayay ugu kaydsamayaan R2.${
+                  ? `Cloudflare R2 Storage waa diyaar (${r2Status?.bucket || 'R2'}): PDF/EPUB (ilaa ${r2Status?.maxDirectMb || 1024} MB buuggiiba) iyo sawirrada jaldiga toos ayay ugu kaydsamayaan R2.${
                       !r2Status?.hasPublicUrl
                         ? ' (Ku dar R2_PUBLIC_URL si buugaagta waaweyn toos looga akhriyo R2).'
                         : ''
                     }`
                   : githubReady
                   ? `GitHub Direct Upload waa diyaar (${ghStatus?.repo}): faylashaadu toos ayay ugu kaydsamayaan GitHub.`
-                  : 'Kaydka Tooska ah ee Maktabadda (Firebase) waa diyaar: PDF/EPUB (ilaa 20 MB) iyo sawirrada jaldiga HD-ga ah toos ayay u kaydsamayaan.'}
+                  : 'Kaydka Tooska ah ee Maktabadda (Firestore Cloud) waa diyaar: buug kasta ilaa 150 MB PDF/EPUB iyo tiro aan xaddidnayn oo buugag ah ayaad ku kaydin kartaa.'}
               </span>
             </div>
 
@@ -407,10 +418,10 @@ export function AdminUploadPanel({
                     {bookFile
                       ? bookFile.name
                       : r2Ready
-                      ? `Dooro PDF, EPUB ama TXT (ilaa ${r2Status?.maxDirectMb || 100} MB toos R2 ayuu u galayaa)`
+                      ? `Dooro PDF, EPUB ama TXT (ilaa ${r2Status?.maxDirectMb || 1024} MB toos R2 ayuu u galayaa)`
                       : githubReady
                       ? 'Dooro PDF, EPUB ama TXT (toos GitHub ayuu u galayaa)'
-                      : 'Dooro PDF, EPUB ama TXT (ilaa 20 MB toos buu u galayaa)'}
+                      : 'Dooro PDF, EPUB ama TXT (ilaa 150 MB toos buu u kaydsamayaa)'}
                   </p>
                   <input
                     type="file"

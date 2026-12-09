@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -10,7 +11,16 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isFirestoreQuotaError,
+  isFirestoreQuotaPaused,
+  isTransientOfflineError,
+  markFirestoreQuotaExceeded,
+  OperationType,
+} from '../firebase';
 import {
   BLUEPRINT_LIMITS,
   type AdminAnnouncement,
@@ -152,9 +162,16 @@ export function subscribeAnnouncements(
   onAnnouncements: (items: AdminAnnouncement[]) => void,
   onError?: (message: string) => void
 ): Unsubscribe {
+  if (isFirestoreQuotaPaused()) {
+    onError?.('Xadka akhriska maalinlaha ah ee Firebase wuu buuxsamay.');
+    return () => {};
+  }
+
   const path = 'announcements';
   const ref = collection(db, path);
-  const q = isAdmin ? ref : query(ref, where('active', '==', true));
+  const q = isAdmin
+    ? query(ref, limit(50))
+    : query(ref, where('active', '==', true), limit(50));
 
   return onSnapshot(
     q,
@@ -168,6 +185,17 @@ export function subscribeAnnouncements(
       onAnnouncements(items);
     },
     (error) => {
+      if (isFirestoreQuotaError(error)) {
+        markFirestoreQuotaExceeded();
+        console.warn(`Firestore Listener Paused (Free Daily Quota) on ${path}`);
+        onError?.('Xadka akhriska maalinlaha ah ee Firebase wuu buuxsamay.');
+        return;
+      }
+      if (isTransientOfflineError(error)) {
+        console.warn(`Firestore Listener Offline on ${path}`);
+        onError?.('Internet ma jiro (Offline).');
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       console.error(
         'Firestore Listener Error: ',

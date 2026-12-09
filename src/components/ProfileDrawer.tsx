@@ -3,15 +3,18 @@ import {
   Bell,
   BellRing,
   BookOpen,
+  BookPlus,
   Camera,
   Check,
   Clock,
+  Feather,
   Flame,
   Heart,
   LogOut,
   Shield,
   Target,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
 import {
@@ -19,7 +22,9 @@ import {
   type Book,
   type ReadingProgress,
   type UserProfile,
+  type WriterProfile,
 } from '../types';
+import { formatCompactWriterStat } from '../services/writerService';
 import {
   type ReadingStreakSummary,
   updateDailyReadingGoal,
@@ -53,6 +58,10 @@ interface ProfileDrawerProps {
   onToggleFavorite: (bookId: string) => void;
   onLogout: () => void;
   onOpenAdminPanel?: () => void;
+  myWriter?: WriterProfile | null;
+  myUploadedBooksCount?: number;
+  onOpenCreatorProfile?: () => void;
+  onOpenUploadBook?: () => void;
   onTestDailyReminder?: () => void;
   onReminderSettingsChange?: (settings: { enabled: boolean; time: string }) => void;
   onNotify?: (msg: string) => void;
@@ -80,6 +89,10 @@ export function ProfileDrawer({
   onToggleFavorite,
   onLogout,
   onOpenAdminPanel,
+  myWriter = null,
+  myUploadedBooksCount = 0,
+  onOpenCreatorProfile,
+  onOpenUploadBook,
   onTestDailyReminder,
   onReminderSettingsChange,
   onNotify,
@@ -547,6 +560,123 @@ export function ProfileDrawer({
               </div>
             </form>
           </section>
+
+          {/* Creator / Book Uploader Account Section */}
+          {(onOpenCreatorProfile || onOpenUploadBook) && (
+            <section
+              aria-label="Akoonka soo-gelinta buugagga"
+              className="pt-6 border-t border-[#E5E0D5] dark:border-[#2E2C29]"
+            >
+              <p className="text-xs tracking-widest uppercase text-[#78716C] dark:text-[#A8A29E] mb-3">
+                Akoonka Soo-gelinta Buugagga
+              </p>
+
+              <div className="bg-white dark:bg-[#1F1E1C] border border-[#E5E0D5] dark:border-[#2E2C29] rounded-xl p-4 space-y-3">
+                {myWriter ? (
+                  <>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-full overflow-hidden bg-[#EFECE5] dark:bg-[#292724] flex items-center justify-center shrink-0">
+                        {myWriter.avatarUrl ? (
+                          <img
+                            src={myWriter.avatarUrl}
+                            alt={myWriter.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <span className="font-serif text-base font-semibold text-[#14532D] dark:text-[#4ADE80]">
+                            {myWriter.name.slice(0, 1).toUpperCase()}
+                          </span>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-serif text-base font-semibold text-[#1C1917] dark:text-[#F5F2EB] truncate">
+                          {myWriter.name}
+                        </p>
+                        <p className="text-xs font-mono tabular-nums text-[#78716C] dark:text-[#A8A29E] truncate">
+                          @{myWriter.handle} · {myUploadedBooksCount} Buug ·{' '}
+                          {formatCompactWriterStat(myWriter.followerCount)} Followers
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {onOpenUploadBook && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenUploadBook();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#14532D] dark:bg-[#15803D] text-white rounded-lg hover:bg-[#0F3F22] dark:hover:bg-[#166534] transition-colors whitespace-nowrap"
+                        >
+                          <BookPlus className="w-3.5 h-3.5" />
+                          <span>Soo Geli Buug</span>
+                        </button>
+                      )}
+                      {onOpenCreatorProfile && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenCreatorProfile();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#D6CEBE] dark:border-[#383531] text-[#1C1917] dark:text-[#F5F2EB] rounded-lg hover:bg-[#F8F6F1] dark:hover:bg-[#292724] transition-colors whitespace-nowrap"
+                        >
+                          <User className="w-3.5 h-3.5" />
+                          <span>Eeg Boggaaga</span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-start gap-3">
+                      <div className="w-9 h-9 rounded-lg bg-[#14532D]/10 dark:bg-[#22C55E]/15 text-[#14532D] dark:text-[#4ADE80] flex items-center justify-center shrink-0">
+                        <Feather className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#1C1917] dark:text-[#F5F2EB]">
+                          Furo Boggaaga Soo-gelinta Buugagga
+                        </p>
+                        <p className="text-xs text-[#57534E] dark:text-[#A8A29E] mt-0.5 leading-relaxed">
+                          Samee boggaaga gaarka ah (@handle, banner, bio) si aad buugag u soo geliso oo akhristayaashu kuu raacaan.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {onOpenCreatorProfile && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenCreatorProfile();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#14532D] dark:bg-[#15803D] text-white rounded-lg hover:bg-[#0F3F22] dark:hover:bg-[#166534] transition-colors whitespace-nowrap"
+                        >
+                          <Feather className="w-3.5 h-3.5" />
+                          <span>Samee Boggaaga</span>
+                        </button>
+                      )}
+                      {onOpenUploadBook && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenUploadBook();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#D6CEBE] dark:border-[#383531] text-[#1C1917] dark:text-[#F5F2EB] rounded-lg hover:bg-[#F8F6F1] dark:hover:bg-[#292724] transition-colors whitespace-nowrap"
+                        >
+                          <BookPlus className="w-3.5 h-3.5" />
+                          <span>Soo Geli Buug</span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            </section>
+          )}
 
           {/* 4-Column Reading Statistics Strip */}
           <section

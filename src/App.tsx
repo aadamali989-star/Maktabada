@@ -5,7 +5,9 @@ import {
   Bell,
   BellRing,
   Check,
+  LayoutGrid,
   Search,
+  Sparkles,
   BookOpen,
   Heart,
   LogOut,
@@ -32,8 +34,8 @@ import {
   logoutUser,
   rateBook,
   readLastCachedUserProfile,
+  recordBookView,
   recordDailyReadingSeconds,
-  resolveBookFileUrl,
   saveReadingProgress,
   subscribeAuthAndProfile,
   subscribeBooks,
@@ -47,11 +49,17 @@ import {
   addPendingReadingSeconds,
   clearAllOfflineBooks,
   formatOfflineBytes,
+  hydrateCachedCatalogBooks,
+  hydrateOfflineBooksMap,
+  markSyncedIdsMeta,
+  persistCachedCatalogBooks,
   readCachedReadingLogs,
   readCachedUserRatings,
+  readLegacyCachedCatalogBooks,
   readOfflineBooksMap,
   readOfflineProgressMap,
   readPendingReadingLogs,
+  readSyncedIdsMeta,
   removeBookFromOffline,
   saveBookForOffline,
   saveOfflineProgress,
@@ -59,6 +67,15 @@ import {
   writeCachedUserRatings,
   writePendingReadingLogs,
 } from './services/offlineStorage';
+import {
+  FIRESTORE_QUOTA_EVENT,
+  clearFirestoreQuotaPause,
+  getDeviceStorageEstimate,
+  isFirestoreQuotaPaused,
+  requestPersistentBrowserStorage,
+  testConnection,
+  type DeviceStorageEstimate,
+} from './firebase';
 import { normalizeGitHubAssetUrl } from './services/githubHostService';
 import type {
   AdminAnnouncement,
@@ -68,11 +85,30 @@ import type {
   OfflineBookRecord,
   ReadingProgress,
   UserProfile,
+  WriterProfile,
 } from './types';
+import {
+  fetchUserFollowedWriterIds,
+  findWriterForBook,
+  matchWriterBooks,
+  readCachedFollowedWriterIds,
+  readCachedWriters,
+  subscribeWriters,
+  toggleFollowWriter,
+  writeCachedFollowedWriterIds,
+  writeCachedWriters,
+} from './services/writerService';
 import { AuthModal } from './components/AuthModal';
 import { BookCard } from './components/BookCard';
 import { ReaderModal } from './components/ReaderModal';
 import { AdminPanel } from './components/AdminPanel';
+import { AdminBookEditModal } from './components/AdminBookEditModal';
+import { WritersSection } from './components/WritersSection';
+import { WritersToDiscover } from './components/WritersToDiscover';
+import { WriterEditorModal } from './components/WriterEditorModal';
+import { UserUploadModal } from './components/UserUploadModal';
+import { TopViewedSpotlight } from './components/TopViewedSpotlight';
+import { HorizontalBookRail } from './components/HorizontalBookRail';
 import { RecentlyRead, type RecentlyReadItem } from './components/RecentlyRead';
 import { ProfileDrawer } from './components/ProfileDrawer';
 import { DailyNotificationModal } from './components/DailyNotificationModal';
@@ -110,50 +146,6 @@ import {
 
 const READER_DARK_MODE_KEY = 'maktabada_reader_dark_mode';
 const RECENTLY_READ_STORAGE_PREFIX = 'maktabada_recently_read_';
-const CACHED_BOOKS_STORAGE_KEY = 'maktabada_cached_books_v1';
-
-function readCachedBooks(): Book[] {
-  try {
-    const raw = window.localStorage.getItem(CACHED_BOOKS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (b): b is Book =>
-        Boolean(b && typeof b === 'object' && typeof (b as Book).id === 'string' && !isStarterBook(b as Book))
-    );
-  } catch {
-    return [];
-  }
-}
-
-function writeCachedBooks(items: Book[]): void {
-  try {
-    const compact = items
-      .filter((b) => !isStarterBook(b))
-      .slice(0, 80)
-      .map((b) => ({
-        id: b.id,
-        title: b.title,
-        author: b.author,
-        category: b.category,
-        description: b.description,
-        coverUrl: b.coverUrl && b.coverUrl.length <= 48000 ? b.coverUrl : '',
-        fileUrl: b.fileUrl,
-        fileName: b.fileName,
-        fileType: b.fileType,
-        allowDownload: b.allowDownload,
-        published: b.published,
-        contentText: b.contentText ? b.contentText.slice(0, 2000) : '',
-        createdBy: b.createdBy,
-        ratingSum: b.ratingSum,
-        ratingCount: b.ratingCount,
-      }));
-    window.localStorage.setItem(CACHED_BOOKS_STORAGE_KEY, JSON.stringify(compact));
-  } catch {
-    // Ignore storage quota restrictions
-  }
-}
 
 function readStoredReaderDarkMode(): boolean {
   try {
@@ -206,13 +198,39 @@ export default function App() {
   const [profile, setProfile] = useState<UserProfile | null>(() => readLastCachedUserProfile());
 
   const [firestoreBooks, setFirestoreBooks] = useState<Book[]>([]);
-  const [cachedBooks, setCachedBooks] = useState<Book[]>(() => readCachedBooks());
+  const [cachedBooks, setCachedBooks] = useState<Book[]>(() => readLegacyCachedCatalogBooks());
   const [booksLoaded, setBooksLoaded] = useState(false);
+  const [booksFromCache, setBooksFromCache] = useState(true);
   const cleanedStartersRef = useRef(false);
 
-  const [section, setSection] = useState<AppSection>('library');
+  const initialWriterParam =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('writer')
+      : null;
+
+  const [section, setSection] = useState<AppSection>(initialWriterParam ? 'writers' : 'library');
+  const [selectedWriterKey, setSelectedWriterKey] = useState<string | null>(initialWriterParam);
+  const [writers, setWriters] = useState<WriterProfile[]>(() => readCachedWriters());
+  const [followedWriterIds, setFollowedWriterIds] = useState<string[]>([]);
+  const fetchedRatingIdsByUidRef = useRef<{ uid: string; ids: Set<string> }>({
+    uid: '',
+    ids: new Set(),
+  });
+  const fetchedFollowIdsByUidRef = useRef<{ uid: string; ids: Set<string> }>({
+    uid: '',
+    ids: new Set(),
+  });
+  const prefetchedUrlsRef = useRef<Set<string>>(new Set());
+  const [followBusyWriterId, setFollowBusyWriterId] = useState<string | null>(null);
+  const [writerEditorOpen, setWriterEditorOpen] = useState(false);
+  const [editingWriter, setEditingWriter] = useState<WriterProfile | null>(null);
+  const [writerPrefillName, setWriterPrefillName] = useState('');
+  const [userUploadModalOpen, setUserUploadModalOpen] = useState(false);
+  const [uploadTargetWriter, setUploadTargetWriter] = useState<WriterProfile | null>(null);
+  const [creatorEditingBook, setCreatorEditingBook] = useState<Book | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
+  const [collectionFilter, setCollectionFilter] = useState<'all' | 'originals'>('all');
   const [coverDisplayMode, setCoverDisplayMode] = useState<'image' | 'styled'>('image');
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
@@ -244,10 +262,15 @@ export default function App() {
   const [offlineBooksMap, setOfflineBooksMap] = useState<Record<string, OfflineBookRecord>>(() =>
     readOfflineBooksMap()
   );
+  const [offlineStorageHydrated, setOfflineStorageHydrated] = useState(false);
+  const [deviceStorageEstimate, setDeviceStorageEstimate] = useState<DeviceStorageEstimate | null>(null);
   const [offlineBusyBookId, setOfflineBusyBookId] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+  const [quotaPaused, setQuotaPaused] = useState<boolean>(() => isFirestoreQuotaPaused());
+  const [quotaBannerDismissed, setQuotaBannerDismissed] = useState<boolean>(false);
+  const [quotaRetryNonce, setQuotaRetryNonce] = useState<number>(0);
   const [ratingBusyBookId, setRatingBusyBookId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -348,8 +371,9 @@ export default function App() {
   const prefetchBook = useCallback(
     (book: Book) => {
       if (!isOnline || !book.fileUrl) return;
+      // Never prefetch Firestore fileChunks automatically on hover/load to protect daily free read quota;
+      // cloud chunk files are resolved only when the user actually opens the reader or saves offline.
       if (isMaktabadaCloudFileUrl(book.fileUrl)) {
-        void resolveBookFileUrl(book, isAdmin).catch(() => {});
         return;
       }
       const isPdf =
@@ -357,15 +381,21 @@ export default function App() {
         /\.pdf(\?|$)/i.test(book.fileUrl) ||
         /\.pdf$/i.test(book.fileName || '');
       if (isPdf) {
-        void prefetchPdfBuffer(normalizeGitHubAssetUrl(book.fileUrl));
+        const normalized = normalizeGitHubAssetUrl(book.fileUrl);
+        if (prefetchedUrlsRef.current.has(normalized)) return;
+        prefetchedUrlsRef.current.add(normalized);
+        void prefetchPdfBuffer(normalized);
       }
     },
-    [isOnline, isAdmin]
+    [isOnline]
   );
 
   const openBookReader = (book: Book, tab: 'read' | 'comments' = 'read') => {
     if (tab === 'read') {
       prefetchBook(book);
+    }
+    if (isOnline && book.published && realFirestoreBooks.some((b) => b.id === book.id)) {
+      void recordBookView(book.id, user?.uid);
     }
     const now = Date.now();
     setRecentViewedMap((prev) => {
@@ -391,10 +421,29 @@ export default function App() {
     document.documentElement.classList.toggle('dark', readerDarkMode);
   }, [readerDarkMode]);
 
-  // Track browser online / offline connectivity and PWA offline-ready notification
+  const handleRetryFirestoreQuota = useCallback(() => {
+    clearFirestoreQuotaPause();
+    setQuotaPaused(false);
+    setQuotaBannerDismissed(false);
+    setQuotaRetryNonce((n) => n + 1);
+    void testConnection().then((ok) => {
+      if (!ok && isFirestoreQuotaPaused()) {
+        setQuotaPaused(true);
+      }
+    });
+  }, []);
+
+  // Track browser online / offline connectivity, PWA offline-ready notification, and Firestore quota state
   useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
+    const handleOnline = () => {
+      setIsOnline(true);
+      setQuotaPaused(isFirestoreQuotaPaused());
+    };
     const handleOffline = () => setIsOnline(false);
+    const handleQuotaExceeded = () => {
+      setQuotaPaused(true);
+      setQuotaBannerDismissed(false);
+    };
     const handleOfflineReady = () => {
       setToastMessage('maktabada.so hadda way diyaar u tahay in lagu isticmaalo Offline (internet la\'aan).');
       window.setTimeout(() => {
@@ -407,10 +456,12 @@ export default function App() {
     };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener(FIRESTORE_QUOTA_EVENT, handleQuotaExceeded);
     window.addEventListener('maktabada-offline-ready', handleOfflineReady);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener(FIRESTORE_QUOTA_EVENT, handleQuotaExceeded);
       window.removeEventListener('maktabada-offline-ready', handleOfflineReady);
     };
   }, []);
@@ -447,7 +498,64 @@ export default function App() {
   const handleSelectSection = (nextSection: AppSection) => {
     setSection(nextSection);
     setSelectedCategories([]);
+    if (nextSection !== 'writers') {
+      setSelectedWriterKey(null);
+    }
   };
+
+  const handleOpenWriterProfile = useCallback((writerKey: string | null) => {
+    setSelectedWriterKey(writerKey);
+    setSection('writers');
+    setSelectedCategories([]);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  const handleOpenWriterEditor = useCallback(
+    (writer: WriterProfile | null, prefillName = '') => {
+      if (!user || !profile) {
+        setAuthModalOpen(true);
+        showToast('Fadlan soo gal akoonkaaga si aad u abuurto boggaaga Qoraa.');
+        return;
+      }
+      setEditingWriter(writer);
+      setWriterPrefillName(prefillName || (!writer ? profile.name || user.displayName || '' : ''));
+      setWriterEditorOpen(true);
+    },
+    [user, profile, showToast]
+  );
+
+  const myWriter = useMemo(
+    () => (user?.uid ? writers.find((w) => w.ownerUid === user.uid) ?? null : null),
+    [writers, user?.uid]
+  );
+
+  const handleOpenCreatorUpload = useCallback(
+    (targetWriter?: WriterProfile | null) => {
+      if (!user || !profile) {
+        setAuthModalOpen(true);
+        showToast('Fadlan soo gal akoonkaaga si aad buugag u soo geliso.');
+        return;
+      }
+      setUploadTargetWriter(targetWriter ?? myWriter ?? null);
+      setUserUploadModalOpen(true);
+    },
+    [user, profile, myWriter, showToast]
+  );
+
+  const handleOpenMyCreatorProfile = useCallback(() => {
+    if (!user || !profile) {
+      setAuthModalOpen(true);
+      showToast('Fadlan soo gal akoonkaaga si aad u furto boggaaga.');
+      return;
+    }
+    if (myWriter) {
+      handleOpenWriterProfile(myWriter.handle);
+    } else {
+      handleOpenWriterEditor(null, profile.name || user.displayName || '');
+    }
+  }, [user, profile, myWriter, handleOpenWriterProfile, handleOpenWriterEditor, showToast]);
 
   const toggleCategoryFilter = (category: string) => {
     if (category === 'Dhammaan') {
@@ -459,23 +567,121 @@ export default function App() {
     );
   };
 
+  // Hydrate unlimited IndexedDB offline storage + catalog cache and request persistent storage
+  useEffect(() => {
+    let cancelled = false;
+    void requestPersistentBrowserStorage();
+    Promise.all([
+      hydrateOfflineBooksMap(),
+      hydrateCachedCatalogBooks(),
+      getDeviceStorageEstimate(),
+    ]).then(([idbOfflineMap, idbCatalog, estimate]) => {
+      if (cancelled) return;
+      if (Object.keys(idbOfflineMap).length > 0) {
+        setOfflineBooksMap((prev) => ({ ...idbOfflineMap, ...prev }));
+      }
+      if (idbCatalog.length > 0) {
+        setCachedBooks((prev) => (prev.length > 0 ? prev : idbCatalog));
+      }
+      setDeviceStorageEstimate(estimate);
+      setOfflineStorageHydrated(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    void getDeviceStorageEstimate().then(setDeviceStorageEstimate);
+  }, [offlineBooksMap]);
+
   // Subscribe to Firestore books immediately (start fetching public books before auth settles for fast first paint)
   useEffect(() => {
     const unsub = subscribeBooks(
       Boolean(authReady && isAdmin),
-      (items) => {
+      (items, meta) => {
+        const fromCache = Boolean(meta?.fromCache);
         setFirestoreBooks(items);
+        setBooksFromCache(fromCache);
         setBooksLoaded(true);
         const realOnly = items.filter((b) => !isStarterBook(b));
-        setCachedBooks(realOnly);
-        writeCachedBooks(realOnly);
+        if (realOnly.length > 0 || !fromCache) {
+          setCachedBooks(realOnly);
+          void persistCachedCatalogBooks(realOnly);
+        }
       },
       () => {
         setBooksLoaded(true);
       }
     );
     return () => unsub();
-  }, [authReady, isAdmin]);
+  }, [authReady, isAdmin, quotaRetryNonce]);
+
+  // Subscribe to Firestore writers directory
+  useEffect(() => {
+    const unsub = subscribeWriters(
+      Boolean(authReady && isAdmin),
+      (items) => {
+        setWriters(items);
+        writeCachedWriters(items);
+      },
+      () => {
+        // Keep cached/previous writers state on transient read errors
+      }
+    );
+    return () => unsub();
+  }, [authReady, isAdmin, quotaRetryNonce]);
+
+  // Hydrate & fetch which writers the signed-in user currently follows (only for unqueried IDs)
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!authReady) return;
+    if (!uid) {
+      fetchedFollowIdsByUidRef.current = { uid: '', ids: new Set() };
+      setFollowedWriterIds([]);
+      return;
+    }
+
+    if (fetchedFollowIdsByUidRef.current.uid !== uid) {
+      fetchedFollowIdsByUidRef.current = {
+        uid,
+        ids: readSyncedIdsMeta('follows', uid),
+      };
+      setFollowedWriterIds(readCachedFollowedWriterIds(uid));
+    }
+
+    if (!isOnline || quotaPaused || writers.length === 0) {
+      return;
+    }
+
+    const missingWriterIds = writers
+      .map((w) => w.id)
+      .filter((id) => !fetchedFollowIdsByUidRef.current.ids.has(id));
+    if (missingWriterIds.length === 0) return;
+
+    let cancelled = false;
+    void fetchUserFollowedWriterIds(uid, missingWriterIds).then(
+      ({ followedIds, checkedIds }) => {
+        if (cancelled) return;
+        for (const id of checkedIds) {
+          fetchedFollowIdsByUidRef.current.ids.add(id);
+        }
+        if (checkedIds.length === 0) return;
+        markSyncedIdsMeta('follows', uid, checkedIds);
+        const checkedSet = new Set(checkedIds);
+        const returnedSet = new Set(followedIds);
+        setFollowedWriterIds((prev) => {
+          const kept = prev.filter((id) => !checkedSet.has(id));
+          const merged = Array.from(new Set([...kept, ...returnedSet]));
+          writeCachedFollowedWriterIds(uid, merged);
+          return merged;
+        });
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user?.uid, isOnline, quotaPaused, writers, quotaRetryNonce]);
 
   // Subscribe to Admin broadcast announcements (online real-time + localStorage offline cache)
   useEffect(() => {
@@ -493,7 +699,7 @@ export default function App() {
       }
     );
     return () => unsub();
-  }, [authReady, isAdmin]);
+  }, [authReady, isAdmin, quotaRetryNonce]);
 
   // Sync per-user read announcement IDs when auth state changes
   useEffect(() => {
@@ -551,36 +757,62 @@ export default function App() {
     [firestoreBooks]
   );
 
-  // Fetch current user's existing star ratings (with offline localStorage cache)
+  // Fetch current user's existing star ratings (cached + only query unchecked book IDs once per session)
   useEffect(() => {
     const uid = user?.uid;
     if (!authReady) return;
     if (!uid) {
+      fetchedRatingIdsByUidRef.current = { uid: '', ids: new Set() };
       setUserRatings({});
       return;
     }
-    setUserRatings(readCachedUserRatings(uid));
-    if (!isOnline || realFirestoreBooks.length === 0) {
+
+    if (fetchedRatingIdsByUidRef.current.uid !== uid) {
+      fetchedRatingIdsByUidRef.current = {
+        uid,
+        ids: readSyncedIdsMeta('ratings', uid),
+      };
+      setUserRatings(readCachedUserRatings(uid));
+    }
+
+    if (!isOnline || quotaPaused || realFirestoreBooks.length === 0) {
       return;
     }
+
+    const missingBookIds = realFirestoreBooks
+      .map((b) => b.id)
+      .filter((id) => !fetchedRatingIdsByUidRef.current.ids.has(id));
+    if (missingBookIds.length === 0) return;
+
     let cancelled = false;
-    void fetchUserBookRatings(
-      uid,
-      realFirestoreBooks.map((b) => b.id)
-    )
-      .then((ratingsMap) => {
-        if (!cancelled) {
-          setUserRatings(ratingsMap);
-          writeCachedUserRatings(uid, ratingsMap);
+    void fetchUserBookRatings(uid, missingBookIds)
+      .then(({ ratings: newRatings, checkedIds }) => {
+        if (cancelled) return;
+        for (const id of checkedIds) {
+          fetchedRatingIdsByUidRef.current.ids.add(id);
         }
+        if (checkedIds.length === 0) return;
+        markSyncedIdsMeta('ratings', uid, checkedIds);
+        setUserRatings((prev) => {
+          const next = { ...prev };
+          for (const id of checkedIds) {
+            if (typeof newRatings[id] === 'number') {
+              next[id] = newRatings[id];
+            } else {
+              delete next[id];
+            }
+          }
+          writeCachedUserRatings(uid, next);
+          return next;
+        });
       })
       .catch(() => {
-        // Keep cached ratings on transient offline/rating lookup errors
+        // Keep cached ratings on transient offline/quota lookup errors
       });
     return () => {
       cancelled = true;
     };
-  }, [authReady, user?.uid, isOnline, realFirestoreBooks]);
+  }, [authReady, user?.uid, isOnline, quotaPaused, realFirestoreBooks, quotaRetryNonce]);
 
   // Subscribe to signed-in user's per-book reading progress
   useEffect(() => {
@@ -596,7 +828,7 @@ export default function App() {
       setReadingProgressMap(progressMap);
     });
     return () => unsub();
-  }, [authReady, user?.uid]);
+  }, [authReady, user?.uid, quotaRetryNonce]);
 
   // Sync newer offline reading progress back to Firestore automatically when reconnecting
   const syncedOfflineProgressRef = useRef<Record<string, number>>({});
@@ -657,7 +889,7 @@ export default function App() {
       }
     );
     return () => unsub();
-  }, [authReady, user?.uid]);
+  }, [authReady, user?.uid, quotaRetryNonce]);
 
   // Persist / flush pending reading seconds when the page hides or connectivity returns
   useEffect(() => {
@@ -905,9 +1137,9 @@ export default function App() {
     [offlineRecords]
   );
 
-  // Prune offline-cached books when online Firestore confirms deletion, unpublishing, or revoked download permission
+  // Prune offline-cached books ONLY when a fresh online server snapshot explicitly revokes download/visibility for a book
   useEffect(() => {
-    if (!isOnline || !booksLoaded) return;
+    if (!isOnline || !booksLoaded || booksFromCache || !authReady || !offlineStorageHydrated) return;
     const remoteById = new Map(realFirestoreBooks.map((b) => [b.id, b]));
     let nextMap: Record<string, OfflineBookRecord> | null = null;
 
@@ -915,9 +1147,7 @@ export default function App() {
       const remote = remoteById.get(rec.book.id);
       const shouldRemove =
         isStarterBook(rec.book) ||
-        (remote
-          ? !remote.allowDownload || (!remote.published && !isAdmin)
-          : realFirestoreBooks.length > 0);
+        (remote ? !remote.allowDownload || (!remote.published && !isAdmin) : false);
       if (shouldRemove) {
         nextMap = removeBookFromOffline(rec.book.id);
       }
@@ -926,14 +1156,23 @@ export default function App() {
     if (nextMap) {
       setOfflineBooksMap(nextMap);
     }
-  }, [isOnline, booksLoaded, realFirestoreBooks, offlineBooksMap, isAdmin]);
+  }, [
+    isOnline,
+    booksLoaded,
+    booksFromCache,
+    authReady,
+    offlineStorageHydrated,
+    realFirestoreBooks,
+    offlineBooksMap,
+    isAdmin,
+  ]);
 
-  // Show real Firestore books immediately (hydrated via instant localStorage cache until live snapshot arrives)
+  // Show real Firestore books immediately (hydrated via IndexedDB cache until live snapshot arrives)
   const books: Book[] = useMemo(() => {
     const base =
       realFirestoreBooks.length > 0
         ? realFirestoreBooks
-        : isOnline && booksLoaded
+        : isOnline && booksLoaded && !booksFromCache
         ? []
         : cachedBooks;
     const byId = new Map<string, Book>();
@@ -943,24 +1182,31 @@ export default function App() {
       }
     }
     for (const rec of offlineRecords) {
-      if (!isStarterBook(rec.book)) {
+      if (!isStarterBook(rec.book) && !byId.has(rec.book.id)) {
         byId.set(rec.book.id, rec.book);
       }
     }
     return Array.from(byId.values());
-  }, [realFirestoreBooks, cachedBooks, booksLoaded, offlineRecords, isOnline]);
+  }, [realFirestoreBooks, cachedBooks, booksLoaded, booksFromCache, offlineRecords, isOnline]);
 
-  // Proactively pre-warm top visible books so the first tap opens PDFs near-instantaneously
+  const myUploadedBooksCount = useMemo(
+    () => (myWriter ? matchWriterBooks(myWriter, books).length : 0),
+    [myWriter, books]
+  );
+
+  // Proactively pre-warm top visible external PDFs so the first tap opens quickly (skipping Firestore chunk books)
   useEffect(() => {
-    if (!isOnline || books.length === 0) return;
+    if (!isOnline || quotaPaused || books.length === 0) return;
     const timer = window.setTimeout(() => {
-      const candidates = books.slice(0, 2);
+      const candidates = books
+        .filter((b) => b.fileUrl && !isMaktabadaCloudFileUrl(b.fileUrl))
+        .slice(0, 2);
       for (const b of candidates) {
         prefetchBook(b);
       }
-    }, 250);
+    }, 350);
     return () => window.clearTimeout(timer);
-  }, [books, isOnline, prefetchBook]);
+  }, [books, isOnline, quotaPaused, prefetchBook]);
 
   // Deliver unseen admin announcements as native OS / PWA notifications (background, live, or upon reconnect)
   useEffect(() => {
@@ -1103,7 +1349,7 @@ export default function App() {
 
   const filteredBooks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return sectionBooks.filter((book) => {
+    const base = sectionBooks.filter((book) => {
       if (activeCategories.length > 0 && !activeCategories.includes(book.category)) {
         return false;
       }
@@ -1115,7 +1361,70 @@ export default function App() {
         book.description.toLowerCase().includes(q)
       );
     });
-  }, [sectionBooks, activeCategories, searchQuery]);
+
+    if (section !== 'library' || collectionFilter === 'all') {
+      return base;
+    }
+
+    return [...base].sort((a, b) => {
+      const aWriterVerified = findWriterForBook(a, writers)?.verified ? 1 : 0;
+      const bWriterVerified = findWriterForBook(b, writers)?.verified ? 1 : 0;
+      if (bWriterVerified !== aWriterVerified) return bWriterVerified - aWriterVerified;
+      const aStarter = a.isStarter ? 1 : 0;
+      const bStarter = b.isStarter ? 1 : 0;
+      if (bStarter !== aStarter) return bStarter - aStarter;
+      const aAvg = a.ratingCount ? (a.ratingSum || 0) / a.ratingCount : 0;
+      const bAvg = b.ratingCount ? (b.ratingSum || 0) / b.ratingCount : 0;
+      if (bAvg !== aAvg) return bAvg - aAvg;
+      return (b.viewCount || 0) - (a.viewCount || 0);
+    });
+  }, [
+    sectionBooks,
+    activeCategories,
+    searchQuery,
+    section,
+    collectionFilter,
+    writers,
+  ]);
+
+  const originalsBooks = useMemo(() => {
+    const published = books.filter((b) => b.published);
+    const pool = published.length > 0 ? published : books;
+    return [...pool]
+      .sort((a, b) => {
+        const aVerified = findWriterForBook(a, writers)?.verified ? 1 : 0;
+        const bVerified = findWriterForBook(b, writers)?.verified ? 1 : 0;
+        if (bVerified !== aVerified) return bVerified - aVerified;
+        const aStarter = a.isStarter ? 1 : 0;
+        const bStarter = b.isStarter ? 1 : 0;
+        if (bStarter !== aStarter) return bStarter - aStarter;
+        const aAvg = a.ratingCount ? (a.ratingSum || 0) / a.ratingCount : 0;
+        const bAvg = b.ratingCount ? (b.ratingSum || 0) / b.ratingCount : 0;
+        if (bAvg !== aAvg) return bAvg - aAvg;
+        return (b.viewCount || 0) - (a.viewCount || 0);
+      })
+      .slice(0, 12);
+  }, [books, writers]);
+
+  const matchingSearchWriters = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return writers
+      .filter(
+        (w) =>
+          w.name.toLowerCase().includes(q) ||
+          w.handle.toLowerCase().includes(q) ||
+          w.bio.toLowerCase().includes(q)
+      )
+      .slice(0, 4);
+  }, [writers, searchQuery]);
+
+  const handleOpenCollectionSeeAll = (target: 'all' | 'originals') => {
+    setCollectionFilter(target);
+    window.requestAnimationFrame(() => {
+      document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
 
   const handleToggleFavorite = async (bookId: string) => {
     if (!user || !profile) {
@@ -1301,8 +1610,42 @@ export default function App() {
     }
   };
 
+  const handleToggleFollowWriter = async (writer: WriterProfile) => {
+    if (!user || !profile) {
+      setAuthModalOpen(true);
+      showToast('Fadlan soo gal akoonkaaga si aad u raacdo (Follow) qorayaasha.');
+      return;
+    }
+    if (!isOnline) {
+      showToast('Raacista qorayaasha waxay u baahan tahay khad internet.');
+      return;
+    }
+    setFollowBusyWriterId(writer.id);
+    try {
+      const { following } = await toggleFollowWriter(user.uid, writer.id, myWriter?.id);
+      setFollowedWriterIds((prev) => {
+        const next = following
+          ? prev.includes(writer.id)
+            ? prev
+            : [...prev, writer.id]
+          : prev.filter((id) => id !== writer.id);
+        writeCachedFollowedWriterIds(user.uid, next);
+        return next;
+      });
+      showToast(following ? `Hadda waxaad raacday ${writer.name}.` : `Waxaad joojisay raacista ${writer.name}.`);
+    } catch (err) {
+      showToast(`Raacista lama kaydin karin: ${extractErrorMessage(err)}`);
+    } finally {
+      setFollowBusyWriterId(null);
+    }
+  };
+
   const navItems: Array<{ id: AppSection; label: string }> = [
     { id: 'library', label: 'Maktabadda' },
+    {
+      id: 'writers',
+      label: writers.length > 0 ? `Qorayaasha (${writers.length})` : 'Qorayaasha',
+    },
     { id: 'favorites', label: 'Kaydkaaga' },
     {
       id: 'offline',
@@ -1339,7 +1682,12 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => handleSelectSection(item.id)}
+                  onClick={() => {
+                    if (item.id === 'writers') {
+                      setSelectedWriterKey(null);
+                    }
+                    handleSelectSection(item.id);
+                  }}
                   aria-current={active ? 'page' : undefined}
                   className={`relative py-2 transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14532D] rounded ${
                     active
@@ -1493,7 +1841,12 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => handleSelectSection(item.id)}
+                onClick={() => {
+                  if (item.id === 'writers') {
+                    setSelectedWriterKey(null);
+                  }
+                  handleSelectSection(item.id);
+                }}
                 aria-current={active ? 'page' : undefined}
                 className={`py-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
                   active
@@ -1520,7 +1873,7 @@ export default function App() {
                 <WifiOff className="w-4 h-4 text-[#9A3412] dark:text-[#FB923C] shrink-0" />
                 <span>
                   Internet ma jiro (Offline). Waxaad akhrisan kartaa{' '}
-                  <strong className="font-mono tabular-nums">{offlineRecords.length}</strong> buug oo ku kaydsan localStorage.
+                  <strong className="font-mono tabular-nums">{offlineRecords.length}</strong> buug oo ku kaydsan IndexedDB.
                 </span>
               </div>
               {section !== 'offline' && (
@@ -1532,6 +1885,39 @@ export default function App() {
                   Eeg Kaydka Offline
                 </button>
               )}
+            </div>
+          </div>
+        )}
+
+        {isOnline && quotaPaused && !quotaBannerDismissed && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4">
+            <div
+              role="status"
+              className="bg-[#FFF7ED] dark:bg-[#2C1A12] border border-[#FDBA74] dark:border-[#9A3412] rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5 text-xs sm:text-sm text-[#7C2D12] dark:text-[#FED7AA]">
+                <AlertTriangle className="w-4 h-4 text-[#C2410C] dark:text-[#FB923C] shrink-0 mt-0.5" />
+                <span>
+                  Xadka akhriska bilaashka ah ee maanta (Firebase Free Quota) wuu buuxsamay. Waxaad si caadi ah u sii isticmaalaysaa xogta iyo buugagga ku kaydsan qalabkaaga ilaa xadka la cusboonaysiiyo habeenkii (Midnight Pacific).
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                <button
+                  type="button"
+                  onClick={handleRetryFirestoreQuota}
+                  className="px-3 py-1.5 text-xs font-medium bg-[#14532D] dark:bg-[#15803D] text-white rounded-lg hover:bg-[#0F3F22] dark:hover:bg-[#166534] transition-colors whitespace-nowrap"
+                >
+                  Dib u hubi
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuotaBannerDismissed(true)}
+                  aria-label="Xir fariinta"
+                  className="p-1 text-[#9A3412] dark:text-[#FDBA74] hover:opacity-80 rounded-lg shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -1699,22 +2085,127 @@ export default function App() {
 
         {section === 'library' && (
           <>
+            {/* Quick Discovery Filter Bar + Search matching structural layout */}
+            <section
+              aria-label="Sahaminta degdegga ah"
+              className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-2"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setCollectionFilter('all')}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
+                      collectionFilter === 'all'
+                        ? 'bg-[#14532D] dark:bg-[#15803D] border-[#14532D] dark:border-[#15803D] text-white'
+                        : 'bg-white dark:bg-[#1C1B19] border-[#E5E0D5] dark:border-[#2E2C29] text-[#57534E] dark:text-[#D6D3CD] hover:text-[#1C1917] dark:hover:text-[#F5F2EB]'
+                    }`}
+                  >
+                    <span>Dhammaan</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenCollectionSeeAll('originals')}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
+                      collectionFilter === 'originals'
+                        ? 'bg-[#14532D] dark:bg-[#15803D] border-[#14532D] dark:border-[#15803D] text-white'
+                        : 'bg-white dark:bg-[#1C1B19] border-[#E5E0D5] dark:border-[#2E2C29] text-[#57534E] dark:text-[#D6D3CD] hover:text-[#1C1917] dark:hover:text-[#F5F2EB]'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>Xulashada</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      document
+                        .getElementById('catalog')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border bg-white dark:bg-[#1C1B19] border-[#E5E0D5] dark:border-[#2E2C29] text-[#57534E] dark:text-[#D6D3CD] hover:text-[#1C1917] dark:hover:text-[#F5F2EB] transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                    <span>Qaybaha ({Math.max(0, categories.length - 1)})</span>
+                  </button>
+                </div>
+
+                <div className="relative w-full sm:w-64 lg:w-72 shrink-0">
+                  <Search className="w-4 h-4 text-[#78716C] dark:text-[#A8A29E] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Raadi buug ama qoraa..."
+                    aria-label="Raadi buugagga iyo qorayaasha"
+                    className="w-full pl-9 pr-3.5 py-2 bg-white dark:bg-[#1C1B19] border border-[#D6CEBE] dark:border-[#383531] rounded-xl text-xs sm:text-sm text-[#1C1917] dark:text-[#F5F2EB] placeholder:text-[#A8A29E] dark:placeholder:text-[#78716C] focus:outline-none focus:ring-2 focus:ring-[#14532D]/30 focus:border-[#14532D]"
+                  />
+                </div>
+              </div>
+            </section>
+
+            {/* 1. Featured Book Section (Spotlight) */}
+            <TopViewedSpotlight
+              books={books}
+              writers={writers}
+              readingProgressMap={effectiveProgressMap}
+              preferStyledCover={coverDisplayMode === 'styled'}
+              onRead={(b) => openBookReader(b, 'read')}
+              onPrefetch={prefetchBook}
+              onSelectAuthor={(writerKey) => handleOpenWriterProfile(writerKey)}
+              onNotify={showToast}
+            />
+
+            {/* 2. Originals Section */}
+            <HorizontalBookRail
+              title="Xulashada Maktabada"
+              subtitle="Buugag xul ah iyo daabacaado asal ah oo Af-Soomaali ah."
+              books={originalsBooks}
+              writers={writers}
+              preferStyledCover={coverDisplayMode === 'styled'}
+              showOriginalsMark
+              onSeeAll={() => handleOpenCollectionSeeAll('originals')}
+              onOpenBook={(b) => openBookReader(b, 'read')}
+              onSelectAuthor={(writerKey) => handleOpenWriterProfile(writerKey)}
+              onPrefetch={prefetchBook}
+            />
+
+            {/* Continue Reading (when user has active reading history) */}
+            <RecentlyRead
+              items={recentlyReadItems}
+              sessionSecondsByBook={sessionSecondsByBook}
+              preferStyledCover={coverDisplayMode === 'styled'}
+              onResume={(b) => openBookReader(b, 'read')}
+            />
+
+            {/* 5. Writers to Discover (2-column responsive grid) */}
+            <WritersToDiscover
+              writers={writers}
+              books={books}
+              onSelectWriter={(writerKey) => handleOpenWriterProfile(writerKey)}
+              onSeeAll={() => {
+                setSelectedWriterKey(null);
+                handleSelectSection('writers');
+              }}
+            />
+
+            {/* Editorial Sanctuary & Library Metrics Overview */}
             <section
               aria-label="Hordhaca Maktabadda"
-              className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-3"
+              className="max-w-7xl mx-auto px-4 sm:px-6 pt-2 pb-4"
             >
               <div className="bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] rounded-2xl overflow-hidden shadow-[0_1px_3px_rgba(28,25,23,0.04)] dark:shadow-[0_1px_3px_rgba(0,0,0,0.25)]">
                 <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch">
-                  {/* Left: Editorial Intro, Actions & Compact Stats */}
                   <div className="lg:col-span-7 p-5 sm:p-7 flex flex-col justify-between gap-5">
                     <div>
                       <p className="text-xs font-medium text-[#14532D] dark:text-[#4ADE80] tracking-wide mb-2">
                         Maktabadda Dhijitaalka ah · Af-Soomaali
                       </p>
-                      <h1 className="font-serif text-2xl sm:text-3xl lg:text-[2.15rem] font-semibold text-[#1C1917] dark:text-[#F5F2EB] leading-[1.16] tracking-tight max-w-xl">
+                      <h1 className="font-serif text-2xl sm:text-3xl font-semibold text-[#1C1917] dark:text-[#F5F2EB] leading-[1.18] tracking-tight max-w-xl">
                         Aqoon la wadaago oo meel kasta laga akhriyo.
                       </h1>
-                      <p className="mt-2.5 text-sm sm:text-[15px] leading-relaxed text-[#57534E] dark:text-[#A8A29E] max-w-2xl">
+                      <p className="mt-2 text-sm leading-relaxed text-[#57534E] dark:text-[#A8A29E] max-w-2xl">
                         Ka hel buugag cilmi ah, suugaan, taariikh, iyo qoraallo casri ah oo Af-Soomaali ah. Ku akhriso qaabka Light, Sepia, ama Dark, kaydso kuwaad jeceshahay, ama soo dejiso buugagga furan.
                       </p>
 
@@ -1754,7 +2245,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Unified Inline Metrics Row */}
                     <div className="grid grid-cols-3 gap-3 sm:gap-6 pt-4 border-t border-[#E5E0D5] dark:border-[#2E2C29]">
                       <div>
                         <p className="font-mono tabular-nums text-xl sm:text-2xl font-semibold text-[#1C1917] dark:text-[#F5F2EB] leading-none">
@@ -1785,7 +2275,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Right: Reading Room Visual */}
                   <div className="lg:col-span-5 relative h-44 sm:h-52 lg:h-auto lg:min-h-full bg-[#EFECE5] dark:bg-[#171614] border-t lg:border-t-0 lg:border-l border-[#E5E0D5] dark:border-[#2E2C29] overflow-hidden">
                     <img
                       src={heroLibrarySanctuaryUrl}
@@ -1806,13 +2295,6 @@ export default function App() {
                 </div>
               </div>
             </section>
-
-            <RecentlyRead
-              items={recentlyReadItems}
-              sessionSecondsByBook={sessionSecondsByBook}
-              preferStyledCover={coverDisplayMode === 'styled'}
-              onResume={(b) => openBookReader(b, 'read')}
-            />
           </>
         )}
 
@@ -1821,13 +2303,27 @@ export default function App() {
             {/* Workspace Status & Filter Toolbar */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 mb-5 border-b border-[#E5E0D5] dark:border-[#2E2C29]">
               <div>
-                <h2 className="font-serif text-2xl font-semibold text-[#1C1917] dark:text-[#F5F2EB]">
-                  {section === 'favorites'
-                    ? 'Buugagga Aad Jeceshahay (Favorites)'
-                    : section === 'offline'
-                    ? "Kaydka Offline (Akhris Internet La'aan)"
-                    : 'Diiwaanka Buugagga'}
-                </h2>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="font-serif text-2xl font-semibold text-[#1C1917] dark:text-[#F5F2EB]">
+                    {section === 'favorites'
+                      ? 'Buugagga Aad Jeceshahay (Favorites)'
+                      : section === 'offline'
+                      ? "Kaydka Offline (Akhris Internet La'aan)"
+                      : collectionFilter === 'originals'
+                      ? 'Xulashada Maktabada (Originals)'
+                      : 'Diiwaanka Buugagga'}
+                  </h2>
+                  {section === 'library' && collectionFilter !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => setCollectionFilter('all')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-[#D6CEBE] dark:border-[#383531] bg-white dark:bg-[#1C1B19] text-[#14532D] dark:text-[#4ADE80] hover:bg-[#EFECE5] dark:hover:bg-[#292724] transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Ku noqo Dhammaan</span>
+                    </button>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[#78716C] dark:text-[#A8A29E] mt-1">
                   {section === 'offline' ? (
                     <>
@@ -1836,8 +2332,39 @@ export default function App() {
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
-                        {formatOfflineBytes(totalOfflineBytes)} localStorage
+                        {formatOfflineBytes(totalOfflineBytes)}
+                        {deviceStorageEstimate?.supported && deviceStorageEstimate.quotaBytes > 0
+                          ? ` / ${formatOfflineBytes(deviceStorageEstimate.quotaBytes)} IndexedDB`
+                          : ' IndexedDB (Kayd Weyn)'}
                       </span>
+                      {deviceStorageEstimate?.persisted ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#14532D] dark:text-[#4ADE80] font-medium">
+                            Persistent (Ilaashan)
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void requestPersistentBrowserStorage().then((ok) => {
+                                void getDeviceStorageEstimate().then(setDeviceStorageEstimate);
+                                showToast(
+                                  ok
+                                    ? 'Kaydka qalabka waa la xoojiyay (Persistent Storage).'
+                                    : 'IndexedDB kaydka weyn waa diyaar.'
+                                );
+                              });
+                            }}
+                            className="text-[#14532D] dark:text-[#4ADE80] hover:underline font-medium"
+                          >
+                            Xooji Kaydka
+                          </button>
+                        </>
+                      )}
                       {offlineRecords.length > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -2038,6 +2565,43 @@ export default function App() {
               </div>
             )}
 
+            {/* Matching Writers Strip when Searching */}
+            {section === 'library' && matchingSearchWriters.length > 0 && (
+              <div className="mb-6">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#78716C] dark:text-[#A8A29E] mb-2.5">
+                  Qorayaasha u dhigma raadinta ({matchingSearchWriters.length})
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {matchingSearchWriters.map((w) => (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => handleOpenWriterProfile(w.handle)}
+                      className="text-left bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] hover:border-[#14532D]/40 rounded-xl p-3 flex items-center gap-3 transition-colors"
+                    >
+                      <div className="w-10 h-10 rounded-full overflow-hidden bg-[#EFECE5] dark:bg-[#292724] flex items-center justify-center shrink-0">
+                        {w.avatarUrl ? (
+                          <img src={w.avatarUrl} alt={w.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <span className="font-serif text-sm font-semibold text-[#14532D] dark:text-[#4ADE80]">
+                            {w.name.slice(0, 1).toUpperCase()}
+                          </span>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="font-serif text-sm font-semibold text-[#1C1917] dark:text-[#F5F2EB] truncate">
+                          {w.name}
+                        </p>
+                        <p className="text-[11px] font-mono text-[#78716C] dark:text-[#A8A29E] truncate">
+                          @{w.handle}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Books Grid */}
             {section === 'favorites' && !hasAccountSession ? (
               <div className="bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] rounded-xl p-12 text-center">
@@ -2070,7 +2634,7 @@ export default function App() {
                   {section === 'favorites'
                     ? 'Weli wax buug ah kuma aadan darin Favorites. Guji calaamadda wadnaha ee buugagga si aad halkan ugu kaydsato.'
                     : section === 'offline'
-                    ? 'Guji badhanka "Kaydi Offline" ee buug kasta oo leh Soo Dejin Furan si uu ugu kaydsamo localStorage oo aad u akhrido internet la\'aan.'
+                    ? 'Guji badhanka "Kaydi Offline" ee buug kasta oo leh Soo Dejin Furan si uu ugu kaydsamo kaydka weyn ee IndexedDB oo aad u akhrido internet la\'aan.'
                     : 'Wax buug ah oo u dhigma raadintaada lama helin. Isku day erey kale ama dooro "Dhammaan".'}
                 </p>
                 {section === 'offline' && sectionBooks.length === 0 ? (
@@ -2096,34 +2660,66 @@ export default function App() {
               </div>
             ) : (
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
-                {filteredBooks.map((book) => (
-                  <BookCard
-                    key={book.id}
-                    book={book}
-                    isFavorite={favorites.includes(book.id)}
-                    isAdmin={isAdmin}
-                    preferStyledCover={coverDisplayMode === 'styled'}
-                    isOfflineSaved={Boolean(offlineBooksMap[book.id])}
-                    offlineBusy={offlineBusyBookId === book.id}
-                    isOnline={isOnline}
-                    userRating={userRatings[book.id] || 0}
-                    ratingBusy={ratingBusyBookId === book.id}
-                    progress={effectiveProgressMap[book.id]}
-                    sessionMinutes={Math.floor((sessionSecondsByBook[book.id] || 0) / 60)}
-                    onRead={(b) => openBookReader(b, 'read')}
-                    onPrefetch={prefetchBook}
-                    onOpenComments={(b) => openBookReader(b, 'comments')}
-                    onToggleFavorite={handleToggleFavorite}
-                    onToggleOffline={handleToggleOffline}
-                    onRate={handleRateBook}
-                    onDelete={(id) => setConfirmDeleteId(id)}
-                    onToggleDownloadable={handleToggleDownloadable}
-                    onNotify={showToast}
-                  />
-                ))}
+                {filteredBooks.map((book) => {
+                  const creatorWriter = findWriterForBook(book, writers);
+                  return (
+                    <BookCard
+                      key={book.id}
+                      book={book}
+                      isFavorite={favorites.includes(book.id)}
+                      isAdmin={isAdmin}
+                      preferStyledCover={coverDisplayMode === 'styled'}
+                      isOfflineSaved={Boolean(offlineBooksMap[book.id])}
+                      offlineBusy={offlineBusyBookId === book.id}
+                      isOnline={isOnline}
+                      userRating={userRatings[book.id] || 0}
+                      ratingBusy={ratingBusyBookId === book.id}
+                      progress={effectiveProgressMap[book.id]}
+                      sessionMinutes={Math.floor((sessionSecondsByBook[book.id] || 0) / 60)}
+                      onRead={(b) => openBookReader(b, 'read')}
+                      onPrefetch={prefetchBook}
+                      onOpenComments={(b) => openBookReader(b, 'comments')}
+                      onToggleFavorite={handleToggleFavorite}
+                      onToggleOffline={handleToggleOffline}
+                      onRate={handleRateBook}
+                      onDelete={(id) => setConfirmDeleteId(id)}
+                      onToggleDownloadable={handleToggleDownloadable}
+                      creatorWriter={creatorWriter}
+                      onSelectAuthor={
+                        creatorWriter ? (writerKey) => handleOpenWriterProfile(writerKey) : undefined
+                      }
+                      onNotify={showToast}
+                    />
+                  );
+                })}
               </div>
             )}
           </section>
+        )}
+
+        {section === 'writers' && (
+          <WritersSection
+            writers={writers}
+            books={books}
+            selectedWriterKey={selectedWriterKey}
+            currentUserWriter={myWriter}
+            followedWriterIds={followedWriterIds}
+            followBusyWriterId={followBusyWriterId}
+            currentUserId={user?.uid ?? null}
+            isAdmin={isAdmin}
+            preferStyledCover={coverDisplayMode === 'styled'}
+            onSelectWriter={(key) => setSelectedWriterKey(key)}
+            onOpenCreateWriter={(prefill) => handleOpenWriterEditor(null, prefill || '')}
+            onEditWriter={(writer) => handleOpenWriterEditor(writer)}
+            onOpenMyProfile={handleOpenMyCreatorProfile}
+            onOpenUploadBook={(w) => handleOpenCreatorUpload(w)}
+            onRequireAuth={() => setAuthModalOpen(true)}
+            onToggleFollow={(writer) => void handleToggleFollowWriter(writer)}
+            onOpenBook={(b) => openBookReader(b, 'read')}
+            onEditBook={(b) => setCreatorEditingBook(b)}
+            onDeleteBook={handleDeleteBook}
+            onNotify={showToast}
+          />
         )}
 
         {section === 'admin' && isAdmin && user && (
@@ -2131,10 +2727,13 @@ export default function App() {
             adminUid={user.uid}
             adminName={profile?.name || user.displayName || 'Maamulka maktabada.so'}
             books={books}
+            writers={writers}
             announcements={allAnnouncements}
             firestoreBooksCount={realFirestoreBooks.length}
             existingCategories={categories.filter((c) => c !== 'Dhammaan')}
             onOpenBook={(b, tab = 'read') => openBookReader(b, tab)}
+            onOpenWriterEditor={handleOpenWriterEditor}
+            onSelectWriter={(key) => handleOpenWriterProfile(key)}
             onNotify={showToast}
           />
         )}
@@ -2185,6 +2784,10 @@ export default function App() {
         onOpenBook={(b) => openBookReader(b, 'read')}
         onToggleFavorite={handleToggleFavorite}
         onOpenAdminPanel={isAdmin ? () => handleSelectSection('admin') : undefined}
+        myWriter={myWriter}
+        myUploadedBooksCount={myUploadedBooksCount}
+        onOpenCreatorProfile={handleOpenMyCreatorProfile}
+        onOpenUploadBook={() => handleOpenCreatorUpload(myWriter)}
         onTestDailyReminder={() => {
           void triggerDailyReminder(true);
         }}
@@ -2272,6 +2875,61 @@ export default function App() {
           }}
         />
       )}
+      <WriterEditorModal
+        open={writerEditorOpen}
+        writer={editingWriter}
+        prefillName={writerPrefillName}
+        prefillAvatarUrl={!editingWriter ? profile?.avatarUrl || user?.photoURL || '' : ''}
+        prefillBio={!editingWriter ? profile?.bio || '' : ''}
+        adminUid={user?.uid || ''}
+        isAdmin={isAdmin}
+        existingWriters={writers}
+        onClose={() => {
+          setWriterEditorOpen(false);
+          setEditingWriter(null);
+          setWriterPrefillName('');
+        }}
+        onSaved={(msg, savedWriterId) => {
+          showToast(msg);
+          if (savedWriterId) {
+            if (section === 'admin') {
+              setSelectedWriterKey(savedWriterId);
+            } else {
+              handleOpenWriterProfile(savedWriterId);
+            }
+          }
+        }}
+      />
+
+      <UserUploadModal
+        open={userUploadModalOpen}
+        userId={user?.uid || ''}
+        writer={uploadTargetWriter ?? myWriter}
+        fallbackAuthorName={profile?.name || user?.displayName || 'Qoraa'}
+        existingCategories={categories.filter((c) => c !== 'Dhammaan')}
+        onClose={() => {
+          setUserUploadModalOpen(false);
+          setUploadTargetWriter(null);
+        }}
+        onUploaded={() => {
+          const activeTarget = uploadTargetWriter ?? myWriter;
+          setUserUploadModalOpen(false);
+          setUploadTargetWriter(null);
+          showToast('Buuggaaga cusub si guul leh ayaa loo daabacay!');
+          if (activeTarget) {
+            handleOpenWriterProfile(activeTarget.handle);
+          }
+        }}
+      />
+
+      <AdminBookEditModal
+        book={creatorEditingBook}
+        adminUid={user?.uid}
+        isCreatorMode={!isAdmin}
+        existingCategories={categories.filter((c) => c !== 'Dhammaan')}
+        onClose={() => setCreatorEditingBook(null)}
+        onSaved={(msg) => showToast(msg)}
+      />
     </div>
   );
 }

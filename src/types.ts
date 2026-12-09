@@ -4,7 +4,7 @@ export type BookFileType = 'pdf' | 'epub' | 'txt' | 'article';
 
 export type ReaderTheme = 'light' | 'sepia' | 'dark';
 
-export type AppSection = 'library' | 'favorites' | 'offline' | 'admin';
+export type AppSection = 'library' | 'writers' | 'favorites' | 'offline' | 'admin';
 
 export interface OfflineBookRecord {
   book: Book;
@@ -50,9 +50,42 @@ export interface Book {
   createdBy: string;
   ratingSum?: number;
   ratingCount?: number;
+  viewCount?: number;
+  writerId?: string;
   createdAt: unknown;
   updatedAt: unknown;
   isStarter?: boolean;
+}
+
+export interface WriterProfile {
+  id: string;
+  name: string;
+  handle: string;
+  bio: string;
+  about: string;
+  avatarUrl: string;
+  bannerUrl: string;
+  verified: boolean;
+  ownerUid: string;
+  followerCount: number;
+  followingCount: number;
+  published: boolean;
+  createdBy: string;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+export interface WriterPost {
+  id: string;
+  writerId: string;
+  authorName: string;
+  content: string;
+  mediaUrl?: string;
+  likeCount?: number;
+  published: boolean;
+  createdBy: string;
+  createdAt: unknown;
+  updatedAt: unknown;
 }
 
 export interface BookRating {
@@ -118,7 +151,7 @@ export const BLUEPRINT_LIMITS = {
     emailMax: 180,
     bioMax: 400,
     avatarUrlMax: 12000,
-    favoritesMax: 100,
+    favoritesMax: 1000,
     dailyGoalMin: 5,
     dailyGoalMax: 480,
     dailyGoalDefault: 15,
@@ -136,7 +169,7 @@ export const BLUEPRINT_LIMITS = {
     urlMax: 2000,
     coverUrlMax: 120000,
     fileNameMax: 255,
-    contentTextMax: 50000,
+    contentTextMax: 250000,
     ratingMin: 1,
     ratingMax: 5,
   },
@@ -166,5 +199,17 @@ export const BLUEPRINT_LIMITS = {
     bookIdMax: 128,
     authorNameMin: 1,
     authorNameMax: 120,
+  },
+  writer: {
+    nameMin: 1,
+    nameMax: 120,
+    handleMin: 2,
+    handleMax: 60,
+    handlePattern: /^[a-z0-9_]+$/,
+    bioMax: 400,
+    aboutMax: 3000,
+    imageUrlMax: 120000,
+    postContentMin: 1,
+    postContentMax: 2000,
   },
 } as const;
