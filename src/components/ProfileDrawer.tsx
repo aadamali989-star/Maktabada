@@ -1280,7 +1280,7 @@ export function ProfileDrawer({
 
         {/* Drawer Footer */}
         <div className="px-6 py-4 border-t border-[#E5E0D5] dark:border-[#2E2C29] bg-white dark:bg-[#1C1B19] flex flex-wrap items-center justify-between gap-3">
-          {profile.role === 'admin' && onOpenAdminPanel ? (
+          {onOpenAdminPanel ? (
             <button
               type="button"
               onClick={() => {

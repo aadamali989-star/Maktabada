@@ -13,6 +13,7 @@ import {
   LogIn,
   Megaphone,
   Moon,
+  Shield,
   Sun,
   HardDriveDownload,
   Image as ImageIcon,
@@ -364,7 +365,10 @@ export default function App() {
     });
   };
 
-  const isAdmin = Boolean(user && profile?.role === 'admin');
+  const isBootstrappedAdminUser = Boolean(
+    user && user.email?.toLowerCase() === 'aadamali989@gmail.com' && user.emailVerified
+  );
+  const isAdmin = Boolean(user && (profile?.role === 'admin' || isBootstrappedAdminUser));
   const hasAccountSession = Boolean(user || profile);
 
   const prefetchBook = useCallback(
@@ -1778,6 +1782,23 @@ export default function App() {
               </span>
             </button>
 
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => handleSelectSection('admin')}
+                aria-label="Fur Admin Panel"
+                title="Admin Panel"
+                className={`md:hidden inline-flex items-center justify-center gap-1 h-10 px-2.5 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14532D] ${
+                  section === 'admin'
+                    ? 'bg-[#14532D] dark:bg-[#15803D] border-[#14532D] dark:border-[#15803D] text-white'
+                    : 'bg-[#14532D]/10 dark:bg-[#15803D]/20 border-[#14532D]/30 dark:border-[#22C55E]/40 text-[#14532D] dark:text-[#4ADE80]'
+                }`}
+              >
+                <Shield className="w-4 h-4 shrink-0" />
+                <span>Admin</span>
+              </button>
+            )}
+
             {!authReady && !hasAccountSession ? (
               <div
                 aria-hidden="true"
@@ -1832,7 +1853,7 @@ export default function App() {
         {/* Mobile navigation row */}
         <nav
           aria-label="Menu-ga taleefanka"
-          className="md:hidden border-t border-[#EFECE5] dark:border-[#2E2C29] px-4 py-1.5 flex items-center gap-5 overflow-x-auto text-xs font-medium"
+          className="md:hidden border-t border-[#EFECE5] dark:border-[#2E2C29] px-3 py-1.5 flex items-center gap-3.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden text-[11px] sm:text-xs font-medium"
         >
           {navItems.map((item) => {
             const active = section === item.id;
@@ -1853,7 +1874,7 @@ export default function App() {
                     : 'border-transparent text-[#57534E] dark:text-[#A8A29E]'
                 }`}
               >
-                {item.label}
+                {item.id === 'admin' ? 'Admin' : item.label}
               </button>
             );
           })}
