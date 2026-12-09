@@ -138,21 +138,25 @@ export function TopViewedSpotlight({
             goToIndex(deltaX < 0 ? safeIndex + 1 : safeIndex - 1);
           }
         }}
-        className="relative overflow-hidden rounded-2xl border border-[#E5E0D5] dark:border-[#2E2C29] bg-gradient-to-br from-white via-[#FAF8F4] to-[#F1ECE2] dark:from-[#1B1A18] dark:via-[#171B18] dark:to-[#131815] shadow-[0_1px_3px_rgba(28,25,23,0.04)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.3)]"
+        className="relative overflow-hidden rounded-2xl border border-[#DFD8CA] dark:border-[#2E2C29] bg-gradient-to-br from-[#FFFDF9] via-[#FAF7F0] to-[#F2ECE0] dark:from-[#1D1C19] dark:via-[#181A17] dark:to-[#131614] shadow-[0_12px_32px_-16px_rgba(28,25,23,0.16)] dark:shadow-[0_16px_36px_-18px_rgba(0,0,0,0.55)]"
       >
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_15%_20%,rgba(20,83,45,0.08),transparent_55%),radial-gradient(circle_at_85%_85%,rgba(154,52,18,0.06),transparent_50%)] dark:bg-[radial-gradient(circle_at_15%_20%,rgba(34,197,94,0.12),transparent_55%),radial-gradient(circle_at_85%_85%,rgba(217,119,6,0.10),transparent_50%)]"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#14532D]/80 via-[#14532D]/35 to-transparent dark:from-[#4ADE80]/60 dark:via-[#4ADE80]/20"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_12%_18%,rgba(20,83,45,0.06),transparent_52%),radial-gradient(circle_at_88%_82%,rgba(154,52,18,0.05),transparent_48%)] dark:bg-[radial-gradient(circle_at_12%_18%,rgba(34,197,94,0.09),transparent_52%),radial-gradient(circle_at_88%_82%,rgba(217,119,6,0.08),transparent_48%)]"
         />
 
-        <div className="relative p-5 sm:p-7 flex flex-col sm:flex-row items-center sm:items-stretch gap-5 sm:gap-8">
+        <div className="relative p-4 sm:p-7 flex flex-row items-start sm:items-stretch gap-4 sm:gap-8">
           {/* Left Cover Artwork */}
           <button
             type="button"
             onClick={() => onRead(activeBook)}
             onPointerEnter={() => onPrefetch?.(activeBook)}
             aria-label={`Akhri ${activeBook.title}`}
-            className="group w-36 sm:w-44 lg:w-48 shrink-0 rounded-xl overflow-hidden shadow-lg ring-1 ring-black/10 dark:ring-white/10 transition-transform duration-200 hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14532D]"
+            className="group w-[108px] min-[400px]:w-[126px] sm:w-44 lg:w-48 shrink-0 self-start sm:self-center rounded-xl overflow-hidden shadow-[0_14px_28px_-10px_rgba(28,25,23,0.32)] dark:shadow-[0_16px_32px_-10px_rgba(0,0,0,0.7)] ring-1 ring-black/10 dark:ring-white/10 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14532D]"
           >
             <BookCover
               src={activeBook.coverUrl}
@@ -165,24 +169,29 @@ export function TopViewedSpotlight({
           </button>
 
           {/* Right Book Details & Primary CTA */}
-          <div className="flex-1 min-w-0 flex flex-col justify-center text-center sm:text-left">
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-2">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#14532D]/10 dark:bg-[#15803D]/20 text-[11px] font-semibold tracking-wider uppercase text-[#14532D] dark:text-[#4ADE80]">
-                Maktabada Spotlight · #{safeIndex + 1}
+          <div className="flex-1 min-w-0 flex flex-col justify-center text-left">
+            <div className="flex flex-wrap items-center justify-start gap-x-2 gap-y-0.5 text-[11px] sm:text-xs mb-1.5 sm:mb-2">
+              <span className="font-semibold tracking-wide text-[#14532D] dark:text-[#4ADE80]">
+                Xulashada Muuqata · #{safeIndex + 1}
               </span>
               {activeBook.category && (
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-md border border-[#D6CEBE] dark:border-[#383531] bg-[#F8F6F1] dark:bg-[#242320] text-[11px] font-medium text-[#44403C] dark:text-[#D6D3CD]">
-                  {activeBook.category}
-                </span>
+                <>
+                  <span aria-hidden="true" className="text-[#A8A29E] dark:text-[#57534E]">
+                    ·
+                  </span>
+                  <span className="font-medium text-[#57534E] dark:text-[#D6D3CD]">
+                    {activeBook.category}
+                  </span>
+                </>
               )}
             </div>
 
-            <h2 className="font-serif text-xl sm:text-2xl lg:text-3xl font-semibold text-[#1C1917] dark:text-[#F5F2EB] leading-tight line-clamp-2 max-w-2xl">
+            <h2 className="font-serif text-base min-[400px]:text-lg sm:text-2xl lg:text-[1.9rem] font-semibold text-[#1C1917] dark:text-[#F5F2EB] leading-[1.18] tracking-tight line-clamp-2 max-w-2xl">
               {activeBook.title}
             </h2>
 
-            <div className="mt-1 mb-2.5 flex flex-wrap items-center justify-center sm:justify-start gap-x-2 gap-y-0.5 text-xs sm:text-sm">
-              <span className="font-medium text-[#57534E] dark:text-[#A8A29E]">
+            <div className="mt-1 sm:mt-1.5 mb-2 sm:mb-3 flex flex-wrap items-center justify-start gap-x-1.5 sm:gap-x-2 gap-y-0.5 text-xs sm:text-sm">
+              <span className="font-medium text-[#57534E] dark:text-[#A8A29E] truncate max-w-full">
                 {activeBook.author}
               </span>
               {creatorWriter && onSelectAuthor && (
@@ -201,18 +210,18 @@ export function TopViewedSpotlight({
               )}
             </div>
 
-            <p className="text-xs sm:text-sm text-[#44403C] dark:text-[#D6D3CD] leading-relaxed line-clamp-2 sm:line-clamp-3 max-w-2xl mb-3 mx-auto sm:mx-0">
+            <p className="text-[11px] sm:text-sm text-[#44403C] dark:text-[#D6D3CD] leading-relaxed line-clamp-2 sm:line-clamp-3 max-w-2xl mb-2.5 sm:mb-3.5">
               {activeBook.description ||
                 'Buug ka mid ah buugagga loogu akhriska iyo fiirinta badan yahay kaydka maktabada.so.'}
             </p>
 
             {/* Chapters + Rating + Views Row */}
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 sm:gap-3 text-xs font-mono tabular-nums text-[#57534E] dark:text-[#D6D3CD] mb-4">
+            <div className="flex flex-wrap items-center justify-start gap-x-2 sm:gap-x-3 gap-y-1 text-[11px] sm:text-xs font-mono tabular-nums text-[#57534E] dark:text-[#D6D3CD] mb-3.5 sm:mb-4">
               <span className="inline-flex items-center gap-1 text-[#1C1917] dark:text-[#F5F2EB] font-medium">
                 <span>{chapterCount} {chapterCount === 1 ? 'cutub' : 'cutubyo'}</span>
               </span>
 
-              <span aria-hidden="true" className="h-3.5 w-px bg-[#D6CEBE] dark:bg-[#383531]" />
+              <span aria-hidden="true" className="h-3 w-px bg-[#D6CEBE] dark:bg-[#383531]" />
 
               <span
                 className="inline-flex items-center gap-1"
@@ -222,7 +231,7 @@ export function TopViewedSpotlight({
                   {[1, 2, 3, 4, 5].map((star) => (
                     <Star
                       key={star}
-                      className={`w-3.5 h-3.5 ${
+                      className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${
                         star <= filledStars
                           ? 'text-[#D97706] fill-[#D97706]'
                           : 'text-[#D6CEBE] dark:text-[#383531]'
@@ -235,19 +244,19 @@ export function TopViewedSpotlight({
                 </span>
               </span>
 
-              <span aria-hidden="true" className="h-3.5 w-px bg-[#D6CEBE] dark:bg-[#383531]" />
+              <span aria-hidden="true" className="h-3 w-px bg-[#D6CEBE] dark:bg-[#383531]" />
 
               <span
                 title={`${Math.max(0, activeBook.viewCount ?? 0).toLocaleString()} qof ayaa fiirisay`}
-                className="inline-flex items-center gap-1.5 text-[#1C1917] dark:text-[#F5F2EB] font-medium"
+                className="inline-flex items-center gap-1 text-[#1C1917] dark:text-[#F5F2EB] font-medium"
               >
-                <Eye className="w-3.5 h-3.5 text-[#14532D] dark:text-[#4ADE80]" />
+                <Eye className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#14532D] dark:text-[#4ADE80]" />
                 <span>{formatBookViewCount(activeBook.viewCount)} fiirin</span>
               </span>
 
               {hasProgress && progress && (
                 <>
-                  <span aria-hidden="true" className="h-3.5 w-px bg-[#D6CEBE] dark:bg-[#383531]" />
+                  <span aria-hidden="true" className="h-3 w-px bg-[#D6CEBE] dark:bg-[#383531]" />
                   <span className="text-[#14532D] dark:text-[#4ADE80]">
                     {progress.percentage}% la akhriyay
                   </span>
@@ -256,13 +265,13 @@ export function TopViewedSpotlight({
             </div>
 
             {/* Action Row */}
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
+            <div className="flex flex-wrap items-center justify-start gap-2 sm:gap-2.5">
               <button
                 type="button"
                 onClick={() => onRead(activeBook)}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#14532D] dark:bg-[#15803D] text-white rounded-xl hover:bg-[#0F3F22] dark:hover:bg-[#166534] shadow-xs transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14532D]"
+                className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-4 sm:px-5 py-2 sm:py-2.5 text-xs sm:text-sm font-semibold bg-[#14532D] dark:bg-[#15803D] text-white rounded-xl hover:bg-[#0F3F22] dark:hover:bg-[#166534] shadow-xs transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14532D]"
               >
-                <BookOpen className="w-4 h-4 shrink-0" />
+                <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>{hasProgress ? 'Sii Wad Akhriska' : 'Bilow Akhriska'}</span>
               </button>
 
@@ -270,7 +279,7 @@ export function TopViewedSpotlight({
                 type="button"
                 onClick={() => void handleShare()}
                 aria-label={`Share ${activeBook.title}`}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-medium bg-white/85 dark:bg-[#242320] border border-[#D6CEBE] dark:border-[#383531] text-[#1C1917] dark:text-[#F5F2EB] rounded-xl hover:bg-[#EFECE5] dark:hover:bg-[#2E2C29] transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 sm:py-2.5 text-xs font-medium bg-white/90 dark:bg-[#242320] border border-[#D6CEBE] dark:border-[#383531] text-[#1C1917] dark:text-[#F5F2EB] rounded-xl hover:bg-[#EFECE5] dark:hover:bg-[#2E2C29] transition-colors whitespace-nowrap shrink-0"
               >
                 {justSharedId === activeBook.id ? (
                   <Check className="w-3.5 h-3.5 text-[#14532D] dark:text-[#4ADE80]" />

@@ -11,6 +11,13 @@
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background-color: rgba(20, 83, 45, 0.16);
+    color: inherit;
   }
 
   h1, h2, h3 {

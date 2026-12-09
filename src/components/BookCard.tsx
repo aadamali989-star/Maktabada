@@ -94,7 +94,7 @@ export function BookCard({
     <article
       onPointerEnter={() => onPrefetch?.(book)}
       onTouchStart={() => onPrefetch?.(book)}
-      className="group bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] rounded-xl overflow-hidden flex flex-col transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-sm"
+      className="group bg-[#FFFDF9] dark:bg-[#1C1B19] border border-[#DFD8CA] dark:border-[#2E2C29] rounded-xl overflow-hidden flex flex-col shadow-[0_2px_10px_-6px_rgba(28,25,23,0.12)] transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-0.5 hover:shadow-md"
     >
       <button
         type="button"
@@ -199,7 +199,7 @@ export function BookCard({
           </div>
         ) : null}
 
-        <div className="mt-auto pt-2 pb-2 border-t border-[#EFECE5] dark:border-[#2E2C29]">
+        <div className="mt-auto pt-2.5">
           <StarRating
             ratingSum={book.ratingSum}
             ratingCount={book.ratingCount}
@@ -210,7 +210,7 @@ export function BookCard({
           />
         </div>
 
-        <div className="pt-2 border-t border-[#EFECE5] dark:border-[#2E2C29] flex flex-col gap-1.5">
+        <div className="mt-2.5 pt-2.5 border-t border-[#EFECE5] dark:border-[#2E2C29] flex flex-col gap-1.5">
           <button
             type="button"
             onClick={() => onRead(book)}

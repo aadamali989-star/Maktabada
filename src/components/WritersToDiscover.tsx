@@ -26,7 +26,7 @@ export function WritersToDiscover({
       aria-label="Qorayaasha & Soo-geliyayaasha la sahminayo"
       className="max-w-7xl mx-auto px-4 sm:px-6 pt-3 pb-6"
     >
-      <div className="flex items-end justify-between gap-3 mb-4">
+      <div className="flex items-end justify-between gap-3 pb-3 mb-4 border-b border-[#E5E0D5]/80 dark:border-[#2E2C29]">
         <div>
           <h2 className="font-serif text-xl sm:text-2xl font-semibold text-[#1C1917] dark:text-[#F5F2EB] tracking-tight">
             Qorayaasha La Sahminayo
@@ -39,7 +39,7 @@ export function WritersToDiscover({
         <button
           type="button"
           onClick={onSeeAll}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs sm:text-sm font-medium text-[#14532D] dark:text-[#4ADE80] hover:underline whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1 px-2 py-1.5 text-xs sm:text-sm font-medium text-[#14532D] dark:text-[#4ADE80] hover:underline whitespace-nowrap shrink-0"
         >
           <span>Eeg Dhammaan</span>
           <ChevronRight className="w-4 h-4" />
@@ -55,7 +55,7 @@ export function WritersToDiscover({
               key={writer.id}
               type="button"
               onClick={() => onSelectWriter(writer.handle)}
-              className="group w-full text-left bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] hover:border-[#14532D]/45 dark:hover:border-[#4ADE80]/45 rounded-xl p-4 sm:p-5 flex items-center gap-4 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14532D]"
+              className="group w-full text-left bg-[#FFFDF9] dark:bg-[#1C1B19] border border-[#DFD8CA] dark:border-[#2E2C29] hover:border-[#14532D]/45 dark:hover:border-[#4ADE80]/45 rounded-xl p-4 sm:p-5 flex items-center gap-4 shadow-[0_2px_10px_-6px_rgba(28,25,23,0.12)] transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-0.5 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14532D]"
             >
               {/* Circular Profile Image */}
               <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full overflow-hidden ring-2 ring-[#E5E0D5] dark:ring-[#2E2C29] bg-[#EFECE5] dark:bg-[#292724] flex items-center justify-center shrink-0">

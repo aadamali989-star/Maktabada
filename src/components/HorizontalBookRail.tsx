@@ -50,8 +50,8 @@ export function HorizontalBookRail({
       aria-label={title}
       className="max-w-7xl mx-auto px-4 sm:px-6 pt-3 pb-4"
     >
-      {/* Header Row matching Screenshot Hierarchy */}
-      <div className="flex items-end justify-between gap-3 mb-3.5">
+      {/* Header Row */}
+      <div className="flex items-end justify-between gap-3 pb-3 mb-4 border-b border-[#E5E0D5]/80 dark:border-[#2E2C29]">
         <div className="min-w-0">
           <h2 className="font-serif text-xl sm:text-2xl font-semibold text-[#1C1917] dark:text-[#F5F2EB] tracking-tight truncate">
             {title}
@@ -87,7 +87,7 @@ export function HorizontalBookRail({
             <button
               type="button"
               onClick={onSeeAll}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs sm:text-sm font-medium text-[#14532D] dark:text-[#4ADE80] hover:underline whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs sm:text-sm font-medium text-[#14532D] dark:text-[#4ADE80] hover:underline whitespace-nowrap shrink-0"
             >
               <span>Eeg Dhammaan</span>
               <ChevronRight className="w-4 h-4" />
@@ -99,7 +99,7 @@ export function HorizontalBookRail({
       {/* Horizontal Book Card Rail */}
       <div
         ref={railRef}
-        className="flex items-stretch gap-3 sm:gap-4 overflow-x-auto pb-2 snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="flex items-stretch gap-3.5 sm:gap-5 overflow-x-auto pb-2 snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {books.map((book, index) => {
           const creatorWriter = findWriterForBook(book, writers);
@@ -120,7 +120,7 @@ export function HorizontalBookRail({
                 type="button"
                 onClick={() => onOpenBook(book)}
                 aria-label={`Fur buugga ${book.title}`}
-                className="relative w-full rounded-xl overflow-hidden border border-[#E5E0D5] dark:border-[#2E2C29] bg-[#EFECE5] dark:bg-[#1C1B19] shadow-xs transition-transform duration-200 group-hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14532D]"
+                className="relative w-full rounded-xl overflow-hidden border border-[#DFD8CA] dark:border-[#2E2C29] bg-[#EFECE5] dark:bg-[#1C1B19] shadow-[0_8px_20px_-10px_rgba(28,25,23,0.22)] dark:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.55)] transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:-translate-y-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14532D]"
               >
                 <BookCover
                   src={book.coverUrl}
@@ -134,7 +134,7 @@ export function HorizontalBookRail({
                 {showOriginalsMark && (
                   <span
                     aria-hidden="true"
-                    className="absolute top-2 left-2 w-7 h-7 rounded-lg bg-[#14532D] text-white shadow-sm flex items-center justify-center"
+                    className="absolute top-2 left-2 w-6 h-6 rounded-md bg-[#14532D]/95 text-white shadow-sm flex items-center justify-center"
                   >
                     <BookOpen className="w-3.5 h-3.5" />
                   </span>
@@ -149,11 +149,9 @@ export function HorizontalBookRail({
 
               {/* Card Metadata */}
               <div className="pt-2.5 flex-1 flex flex-col min-w-0">
-                <div className="mb-1">
-                  <span className="inline-block max-w-full px-2 py-0.5 rounded-md border border-[#E5E0D5] dark:border-[#2E2C29] bg-white dark:bg-[#1C1B19] text-[10px] font-medium text-[#14532D] dark:text-[#4ADE80] truncate">
-                    {book.category}
-                  </span>
-                </div>
+                <p className="text-[11px] font-medium text-[#14532D] dark:text-[#4ADE80] truncate mb-0.5">
+                  {book.category}
+                </p>
 
                 <button
                   type="button"

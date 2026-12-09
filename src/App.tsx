@@ -7,7 +7,6 @@ import {
   Check,
   LayoutGrid,
   Search,
-  Sparkles,
   BookOpen,
   Heart,
   LogOut,
@@ -2085,20 +2084,20 @@ export default function App() {
 
         {section === 'library' && (
           <>
-            {/* Quick Discovery Filter Bar + Search matching structural layout */}
+            {/* Quick Discovery Filter Segmented Bar + Search */}
             <section
               aria-label="Sahaminta degdegga ah"
               className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-2"
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EFECE5]/90 dark:bg-[#1C1B19] border border-[#DFD8CA] dark:border-[#2E2C29] overflow-x-auto max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                   <button
                     type="button"
                     onClick={() => setCollectionFilter('all')}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                       collectionFilter === 'all'
-                        ? 'bg-[#14532D] dark:bg-[#15803D] border-[#14532D] dark:border-[#15803D] text-white'
-                        : 'bg-white dark:bg-[#1C1B19] border-[#E5E0D5] dark:border-[#2E2C29] text-[#57534E] dark:text-[#D6D3CD] hover:text-[#1C1917] dark:hover:text-[#F5F2EB]'
+                        ? 'bg-[#14532D] dark:bg-[#15803D] text-white shadow-xs'
+                        : 'text-[#57534E] dark:text-[#D6D3CD] hover:text-[#1C1917] dark:hover:text-[#F5F2EB]'
                     }`}
                   >
                     <span>Dhammaan</span>
@@ -2107,13 +2106,13 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => handleOpenCollectionSeeAll('originals')}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                       collectionFilter === 'originals'
-                        ? 'bg-[#14532D] dark:bg-[#15803D] border-[#14532D] dark:border-[#15803D] text-white'
-                        : 'bg-white dark:bg-[#1C1B19] border-[#E5E0D5] dark:border-[#2E2C29] text-[#57534E] dark:text-[#D6D3CD] hover:text-[#1C1917] dark:hover:text-[#F5F2EB]'
+                        ? 'bg-[#14532D] dark:bg-[#15803D] text-white shadow-xs'
+                        : 'text-[#57534E] dark:text-[#D6D3CD] hover:text-[#1C1917] dark:hover:text-[#F5F2EB]'
                     }`}
                   >
-                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <BookOpen className="w-3.5 h-3.5 shrink-0" />
                     <span>Xulashada</span>
                   </button>
 
@@ -2124,7 +2123,7 @@ export default function App() {
                         .getElementById('catalog')
                         ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                     }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border bg-white dark:bg-[#1C1B19] border-[#E5E0D5] dark:border-[#2E2C29] text-[#57534E] dark:text-[#D6D3CD] hover:text-[#1C1917] dark:hover:text-[#F5F2EB] transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg text-[#57534E] dark:text-[#D6D3CD] hover:text-[#1C1917] dark:hover:text-[#F5F2EB] transition-colors whitespace-nowrap shrink-0"
                   >
                     <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
                     <span>Qaybaha ({Math.max(0, categories.length - 1)})</span>
@@ -2139,7 +2138,7 @@ export default function App() {
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Raadi buug ama qoraa..."
                     aria-label="Raadi buugagga iyo qorayaasha"
-                    className="w-full pl-9 pr-3.5 py-2 bg-white dark:bg-[#1C1B19] border border-[#D6CEBE] dark:border-[#383531] rounded-xl text-xs sm:text-sm text-[#1C1917] dark:text-[#F5F2EB] placeholder:text-[#A8A29E] dark:placeholder:text-[#78716C] focus:outline-none focus:ring-2 focus:ring-[#14532D]/30 focus:border-[#14532D]"
+                    className="w-full pl-9 pr-3.5 py-2 bg-[#FFFDF9] dark:bg-[#1C1B19] border border-[#D6CEBE] dark:border-[#383531] rounded-xl text-xs sm:text-sm text-[#1C1917] dark:text-[#F5F2EB] placeholder:text-[#A8A29E] dark:placeholder:text-[#78716C] focus:outline-none focus:ring-2 focus:ring-[#14532D]/30 focus:border-[#14532D]"
                   />
                 </div>
               </div>
@@ -2195,7 +2194,7 @@ export default function App() {
               aria-label="Hordhaca Maktabadda"
               className="max-w-7xl mx-auto px-4 sm:px-6 pt-2 pb-4"
             >
-              <div className="bg-white dark:bg-[#1C1B19] border border-[#E5E0D5] dark:border-[#2E2C29] rounded-2xl overflow-hidden shadow-[0_1px_3px_rgba(28,25,23,0.04)] dark:shadow-[0_1px_3px_rgba(0,0,0,0.25)]">
+              <div className="bg-[#FFFDF9] dark:bg-[#1C1B19] border border-[#DFD8CA] dark:border-[#2E2C29] rounded-2xl overflow-hidden shadow-[0_8px_24px_-14px_rgba(28,25,23,0.12)] dark:shadow-[0_12px_28px_-14px_rgba(0,0,0,0.45)]">
                 <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch">
                   <div className="lg:col-span-7 p-5 sm:p-7 flex flex-col justify-between gap-5">
                     <div>
